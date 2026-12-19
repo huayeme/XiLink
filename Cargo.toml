@@ -1,10 +1,14 @@
 [package]
-name = "XiLink"
+name = "xilink"
 version = "0.0.1"
 edition = "2021"
 authors = ["XiLink"]
 description = "Portable serial terminal for Windows"
 license = "Apache-2.0"
+
+[[bin]]
+name = "XiLink"
+path = "src/main.rs"
 
 [workspace]
 members = ["src/components", "i18n"]

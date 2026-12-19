@@ -84,7 +84,7 @@ fn updated_capture_options_take_effect_on_the_next_connection_without_restart() 
 fn exit_persists_all_settings_from_the_same_edit() {
     let root = TestDir::new();
     let records = TestDir::new();
-    let path = root.0.join("XiLink.json");
+    let path = root.0.join("xilink.json");
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx.clone(), rx, config::open_at(path.clone()));
     let serial = SerialPreferences {
@@ -138,7 +138,7 @@ fn exit_persists_all_settings_from_the_same_edit() {
 #[test]
 fn load_error_allows_session_changes_but_preserves_the_original_file() {
     let root = TestDir::new();
-    let file = root.0.join("XiLink.json");
+    let file = root.0.join("xilink.json");
     fs::write(&file, "{broken").unwrap();
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx.clone(), rx, config::open_at(file.clone()));
@@ -156,7 +156,7 @@ fn load_error_allows_session_changes_but_preserves_the_original_file() {
 #[test]
 fn changing_only_serial_preferences_survives_a_restart() {
     let root = TestDir::new();
-    let path = root.0.join("XiLink.json");
+    let path = root.0.join("xilink.json");
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx.clone(), rx, config::open_at(path.clone()));
     let prefs = SerialPreferences {

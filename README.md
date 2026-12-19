@@ -37,8 +37,8 @@ XiLink 是一款用于 Windows x64 的便携式串口调试工具，支持 UTF-8
 
 | 路径 | 用途 |
 | --- | --- |
-| `XiLink.json` | 外观、收发偏好和自动保存设置 |
-| `XiLink.json.lock` | 多个实例写入配置时使用的锁文件 |
+| `xilink.json` | 外观、收发偏好和自动保存设置 |
+| `xilink.json.lock` | 多个实例写入配置时使用的锁文件 |
 | `logs/` | 程序运行日志 |
 | `data/` | 默认收发记录目录，可在设置中更改 |
 
@@ -51,7 +51,7 @@ XiLink 是一款用于 Windows x64 的便携式串口调试工具，支持 UTF-8
 在仓库根目录运行以下 PowerShell 命令。Rust 版本由 [rust-toolchain.toml](rust-toolchain.toml) 指定。
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $env:TEMP "XiLink-build"
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP "xilink-build"
 cargo build --locked --release --bin XiLink
 ```
 

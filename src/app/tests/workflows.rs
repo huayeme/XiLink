@@ -16,7 +16,7 @@ struct Session {
 impl Session {
     fn start(root: &TestDir) -> Self {
         let (tx, rx) = NoticeInbox::new();
-        let mut app = MyApp::from_config(tx, rx, config::open_at(root.0.join("XiLink.json")));
+        let mut app = MyApp::from_config(tx, rx, config::open_at(root.0.join("xilink.json")));
         app.terminal.mock_port_list();
         app.settings = SettingsModule::with_mock_default_path(root.0.join("data"));
         let mut session = Self {
@@ -558,7 +558,7 @@ fn compact_settings_tabs_are_clear_of_window_notifications() {
 #[test]
 fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
     let root = TestDir::new();
-    let path = root.0.join("XiLink.json");
+    let path = root.0.join("xilink.json");
     let mut session = Session::start(&root);
     session.assert_preferences(SerialPreferences::default());
     for name in [
@@ -796,7 +796,7 @@ fn capture_fields_expose_defaults_and_only_persist_valid_edits() {
         .is_some());
     session.click(&close_settings());
     drop(session);
-    let config = saved_config(&root.0.join("XiLink.json")).unwrap();
+    let config = saved_config(&root.0.join("xilink.json")).unwrap();
     assert!(config.capture_preferences.directory.is_empty());
     let mut reopened = Session::start(&root);
     reopened.open_capture_page();
@@ -1164,7 +1164,7 @@ fn ordered_input_directory_only_saves_confirmed_text() {
         s.click_after(&close_settings(), 0, events);
         s.wait_for("settings closed", |ui| ui.node(&close_settings()).is_none());
         drop(s);
-        let saved = saved_config(&root.0.join("XiLink.json")).unwrap();
+        let saved = saved_config(&root.0.join("xilink.json")).unwrap();
         assert_eq!(
             saved.capture_preferences.directory,
             format!("{path}{suffix}")
@@ -1233,7 +1233,7 @@ fn assert_invalid_limits_not_committed(size: &[&str], duration: &[&str]) {
         .is_some());
     session.click(&close_settings());
     drop(session);
-    assert!(!root.0.join("XiLink.json").try_exists().unwrap());
+    assert!(!root.0.join("xilink.json").try_exists().unwrap());
     let mut reopened = Session::start(&root);
     reopened.open_capture_page();
     reopened.assert_field("64");
@@ -1258,7 +1258,7 @@ fn segment_limits_validate_the_entire_paste_before_saving() {
         .is_some());
     session.click(&close_settings());
     drop(session);
-    let saved = saved_config(&root.0.join("XiLink.json"))
+    let saved = saved_config(&root.0.join("xilink.json"))
         .unwrap()
         .capture_preferences;
     assert_eq!(saved.segment_size_mib, 12);

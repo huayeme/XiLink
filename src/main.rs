@@ -40,7 +40,7 @@ fn native_window() -> (&'static str, eframe::NativeOptions) {
         None
     };
 
-    (env!("CARGO_PKG_NAME"), Window::native_options(icon_data))
+    (env!("CARGO_BIN_NAME"), Window::native_options(icon_data))
 }
 
 #[test]

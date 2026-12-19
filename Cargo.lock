@@ -3,30 +3,6 @@
 version = 4
 
 [[package]]
-name = "XiLink"
-version = "0.0.1"
-dependencies = [
- "chrono",
- "eframe",
- "egui",
- "flume",
- "image",
- "libc",
- "memchr",
- "serde",
- "serde_json",
- "serialport",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "windows",
- "winit",
- "winres",
- "xilink_i18n",
- "xilink_ui",
-]
-
-[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4141,6 +4117,30 @@ name = "xcursor"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
+
+[[package]]
+name = "xilink"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "flume",
+ "image",
+ "libc",
+ "memchr",
+ "serde",
+ "serde_json",
+ "serialport",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "windows",
+ "winit",
+ "winres",
+ "xilink_i18n",
+ "xilink_ui",
+]
 
 [[package]]
 name = "xilink_i18n"

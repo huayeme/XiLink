@@ -329,7 +329,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let theme = ThemeConfig::default();
-        let default = r"C:\XiLink\data";
+        let default = r"C:\xilink\data";
         for path in ["", r"D:\very long custom directory\logs", ""] {
             let mut text = path.to_owned();
             let mut output = ctx.run_ui(Default::default(), |ui| {

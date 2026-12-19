@@ -242,7 +242,7 @@ cargo test --locked --workspace picking_the_same_directory
 项目 `target/` 下的一级子目录只允许 `debug/` 和 `release/`。交叉编译或临时验证用项目外的系统临时目录。下例只对这次命令改输出位置，最后一行检查项目目录。
 
 ```powershell
-$buildDir = Join-Path ([IO.Path]::GetTempPath()) ("XiLink-" + [guid]::NewGuid())
+$buildDir = Join-Path ([IO.Path]::GetTempPath()) ("xilink-" + [guid]::NewGuid())
 cargo test --locked --workspace --target-dir $buildDir
 Get-ChildItem -LiteralPath ./target -Directory -Name
 ```

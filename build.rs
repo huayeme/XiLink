@@ -1,7 +1,7 @@
 use std::{env, path::Path};
 
 fn main() {
-    let product = env!("CARGO_PKG_NAME");
+    let product = "XiLink";
     let version = concat!("V", env!("CARGO_PKG_VERSION"));
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
         println!("cargo:rerun-if-changed=src/static/XiLink.ico");
@@ -10,7 +10,7 @@ fn main() {
             .set("ProductVersion", version)
             .set("FileVersion", version)
             .set("FileDescription", product)
-            .set("InternalName", product)
+            .set("InternalName", env!("CARGO_PKG_NAME"))
             .set("OriginalFilename", &format!("{product}.exe"))
             .set_language(0x0409)
             .set_icon("src/static/XiLink.ico")

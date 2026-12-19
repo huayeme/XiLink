@@ -93,7 +93,7 @@ pub fn prepare_input(ctx: &Context, events: &[Event]) {
 
 impl egui::Plugin for OrderedInput {
     fn debug_name(&self) -> &'static str {
-        "XiLink text input"
+        "xilink text input"
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {

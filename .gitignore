@@ -1,7 +1,11 @@
 /target
 **/*.rs.bk
+/xilink.json
+/xilink.json.lock
 /XiLink.json
 /XiLink.json.lock
+/.xilink-*.pending
+/.XiLink-*.pending
 /logs/
 /data/
 .env

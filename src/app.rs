@@ -105,7 +105,7 @@ impl eframe::App for MyApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let theme = &ThemeConfig::for_appearance(self.config.get().appearance);
         let title = TitleBar {
-            name: env!("CARGO_PKG_NAME"),
+            name: env!("CARGO_BIN_NAME"),
             icon: Icon::Original(include_str!("static/icons/XiLink.svg")),
             action: Icon::Settings,
             action_label: tr!(settings.title),

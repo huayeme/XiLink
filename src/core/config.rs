@@ -1,7 +1,7 @@
 use super::{explicit_path, portable_subdirectory, program_directory, read_portable_file};
 use super::{resolve_portable_path, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,6 +14,7 @@ pub(crate) use save::{ExitSaveError, Persistence};
 pub(crate) use store::{Change, CheckedDirectory, ConfigStore, Subscription};
 
 const CONFIG_FILE: &str = concat!(env!("CARGO_PKG_NAME"), ".json");
+const LOCK_FILE: &str = concat!(env!("CARGO_PKG_NAME"), ".json.lock");
 #[cfg(test)]
 mod tests;
 const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
@@ -143,8 +144,31 @@ struct ConfigFile {
     snapshot: Mutex<Option<Vec<u8>>>,
 }
 
+// Windows usually resolves both spellings to the same entry but retains its original case.
+fn stored_path(path: &Path) -> io::Result<PathBuf> {
+    let legacy = match path.file_name().and_then(|s| s.to_str()) {
+        Some(CONFIG_FILE) => path.with_file_name("XiLink.json"),
+        Some(LOCK_FILE) => path.with_file_name("XiLink.json.lock"),
+        _ => return Ok(path.to_owned()),
+    };
+    for &candidate in &[path, &legacy] {
+        let entry = match fs::symlink_metadata(candidate) {
+            Ok(entry) => entry,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if entry.is_file() && fs::canonicalize(candidate)?.file_name() == legacy.file_name() {
+            return Ok(legacy);
+        }
+        break;
+    }
+    Ok(path.to_owned())
+}
+
 fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    read_portable_file(path, |path| {
+    let read_failed = |error| tr!(config.read_failed, path = path.display(), error = error);
+    let stored = stored_path(path).map_err(read_failed)?;
+    read_portable_file(&stored, |path| {
         let mut bytes = Vec::new();
         File::open(path)?
             .take(MAX_CONFIG_BYTES + 1)
@@ -157,7 +181,7 @@ fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
         }
         Ok(bytes)
     })
-    .map_err(|error| tr!(config.read_failed, path = path.display(), error = error))
+    .map_err(read_failed)
 }
 
 impl ConfigFile {
@@ -185,15 +209,15 @@ impl ConfigFile {
         }
         let mut snapshot = self.snapshot.lock().map_err(|err| err.to_string())?;
         let lock_path = self.path.with_extension("json.lock");
-        let lock_path = resolve_portable_path(&lock_path)
-            .map_err(|err| err.to_string())?
-            .unwrap_or(lock_path);
+        let stored_lock =
+            stored_path(&lock_path).map_err(|err| tr!(config.lock_failed, error = err))?;
+        let lock_target = resolve_portable_path(&stored_lock).map_err(|err| err.to_string())?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(lock_path)
+            .open(lock_target.as_deref().unwrap_or(&stored_lock))
             .map_err(|err| tr!(config.lock_failed, error = err))?;
         lock.try_lock()
             .map_err(|err| tr!(config.busy, error = err))?;
@@ -201,6 +225,10 @@ impl ConfigFile {
             return Err(tr!(config.conflict).to_owned());
         }
         if snapshot.as_deref() != Some(&bytes) {
+            if stored_lock != lock_path {
+                fs::rename(&stored_lock, &lock_path)
+                    .map_err(|err| tr!(config.lock_failed, error = err))?;
+            }
             replace_config(&self.path, &bytes)
                 .map_err(|err| tr!(config.write_failed, error = err))?;
             *snapshot = Some(bytes);
@@ -224,7 +252,8 @@ impl AppConfig {
 }
 
 fn replace_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let (target, permissions) = match resolve_portable_path(path)? {
+    let stored = stored_path(path)?;
+    let (target, permissions) = match resolve_portable_path(&stored)? {
         Some(target) => {
             let current = OpenOptions::new().write(true).open(&target)?;
             let permissions = current.metadata()?.permissions();
@@ -234,7 +263,12 @@ fn replace_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
                     tr!(config.read_only),
                 ));
             }
-            (target, Some(permissions))
+            if stored != path {
+                fs::rename(&stored, path)?;
+                (path.to_owned(), Some(permissions))
+            } else {
+                (target, Some(permissions))
+            }
         }
         None => (path.to_path_buf(), None),
     };
