@@ -104,7 +104,6 @@ fn cleanup_old_logs(log_dir: &std::path::Path, max_age_days: u64) {
 fn is_application_log_name(name: &str) -> bool {
     let Some((timestamp, pid)) = name
         .strip_prefix(LOG_PREFIX)
-        .or_else(|| name.strip_prefix("XiLink_"))
         .and_then(|s| s.strip_suffix(".log"))
         .and_then(|s| s.rsplit_once('_'))
     else {

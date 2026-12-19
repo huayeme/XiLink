@@ -82,10 +82,10 @@
     "omitted_bytes": "接收 {rx} B · 发送 {tx} B",
     "paused": "已暂停显示",
     "paused_hint": "点击继续显示，查看最新数据",
-    "waiting_connection": "等待连接",
-    "connect_hint": "选择串口并打开连接，即可接收数据",
+    "waiting_connection": "等待打开串口",
+    "connect_hint": "选择串口后，点击「打开串口」即可接收数据",
     "waiting_data": "等待数据",
-    "connected_hint": "串口已连接，收到的数据将在这里显示",
+    "connected_hint": "串口已打开，收到的数据将在这里显示",
     "timestamp_locked": "继续显示后可调整时间戳"
   },
   "serial": {
@@ -94,7 +94,7 @@
     "open_first": "请先打开串口",
     "opening": "正在打开串口",
     "closing": "正在关闭串口",
-    "disconnected": "串口连接已断开，发送未入队",
+    "disconnected": "串口已断开，数据未加入发送队列",
     "queue_full": "发送队列已满，未入队，请稍后重试",
     "worker_lost": "串口后台意外退出",
     "opened": "串口 {port} 已打开",
@@ -134,7 +134,7 @@
     "disk_full": "磁盘可用空间不足",
     "space_unsupported": "当前平台无法检查磁盘可用空间",
     "previous_failed": "此前串口 {port} 的保存任务失败：{reason}",
-    "stopped": "本次连接的自动保存已停止：{reason}"
+    "stopped": "本次自动保存已停止：{reason}"
   },
   "directory": {
     "unavailable": "无法访问保存目录，请检查路径和权限",
@@ -190,13 +190,13 @@
     "odd_hex": "HEX 字符数必须为偶数"
   },
   "status": {
-    "previous_failed": "串口未连接 · 上次自动保存失败",
-    "disconnected": "串口未连接",
-    "opening": "正在连接...",
-    "failed": "正在通信 · 自动保存失败",
-    "recording": "正在通信 · 自动保存中",
-    "connected": "正在通信",
-    "closing": "正在关闭..."
+    "previous_failed": "串口未打开 · 上次自动保存失败",
+    "disconnected": "串口未打开",
+    "opening": "正在打开串口…",
+    "failed": "串口已打开 · 自动保存失败",
+    "recording": "串口已打开 · 自动保存中",
+    "connected": "串口已打开",
+    "closing": "正在关闭串口…"
   },
   "port": {
     "baud": "波特率",
@@ -214,7 +214,7 @@
     "even": "偶校验",
     "odd": "奇校验",
     "stop_bits": "停止位",
-    "opening": "连接中…",
+    "opening": "打开中…",
     "closing": "关闭中…",
     "close": "关闭串口",
     "open": "打开串口",

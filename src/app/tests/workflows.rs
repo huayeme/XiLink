@@ -1276,14 +1276,17 @@ fn invalid_limits_typed_one_key_at_a_time_keep_original_values() {
 }
 
 #[test]
-fn status_bar_is_readable_before_and_after_connecting() {
+fn serial_status_and_action_follow_open_and_close() {
     let root = TestDir::new();
     let mut session = Session::start(&root);
-    let disconnected = session.screen.node(tr!(status.disconnected)).is_some();
+    assert!(session.screen.node(tr!(status.disconnected)).is_some());
     session.click(tr!(port.open));
     session.wait_for("ready", |screen| screen.node("ready").is_some());
-    let connected = session.screen.node(tr!(status.connected)).is_some();
-    assert_eq!((disconnected, connected), (true, true));
+    assert!(session.screen.node(tr!(status.connected)).is_some());
+    session.click(tr!(port.close));
+    session.wait_for("closed", |screen| {
+        screen.node(tr!(port.open)).is_some() && screen.node(tr!(status.disconnected)).is_some()
+    });
 }
 
 #[test]

@@ -3,17 +3,8 @@ use crate::core::TestDir;
 use std::time::{Duration, SystemTime};
 
 #[test]
-fn portable_names_use_lowercase_for_new_logs_and_recognize_old_logs() {
-    assert_eq!(LOG_PREFIX, "xilink_");
-    assert!(is_application_log_name("XiLink_20250403_121212_123_10.log"));
-    assert!(is_application_log_name("xilink_20250403_121212_123_10.log"));
-    assert!(!is_application_log_name(
-        "XILINK_20250403_121212_123_10.log"
-    ));
-}
-
-#[test]
 fn cleanup_only_deletes_expired_application_logs() {
+    assert_eq!(LOG_PREFIX, "xilink_");
     let dir = TestDir::new();
     let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
     let recent = dir
@@ -23,6 +14,7 @@ fn cleanup_only_deletes_expired_application_logs() {
     let old_log = format!("{LOG_PREFIX}20250403_121212_123_10.log");
     let keep = [
         "other.log",
+        "XiLink_20250403_121212_123_48.log",
         "000001.log",
         "xilink_20250431_121212_123_10.log",
         "xilink_20250403_121212_123_backup.log",

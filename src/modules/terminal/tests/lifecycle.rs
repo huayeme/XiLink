@@ -270,9 +270,20 @@ fn a_capture_error_is_not_replaced_by_a_late_open_notice() {
 #[test]
 fn status_distinguishes_open_capture_and_capture_failure_after_disconnect() {
     let mut t = Terminal::default();
-    assert!(matches!(t.status_bar_hint(), (Status::Idle, _)));
+    assert!(matches!(
+        t.status_bar_hint(),
+        (Status::Idle, tr!(status.disconnected))
+    ));
     t.connection.mock_state(ConnectionState::Opening);
-    assert!(matches!(t.status_bar_hint(), (Status::Pending, _)));
+    assert!(matches!(
+        t.status_bar_hint(),
+        (Status::Pending, tr!(status.opening))
+    ));
+    t.connection.mock_state(ConnectionState::Closing);
+    assert!(matches!(
+        t.status_bar_hint(),
+        (Status::Pending, tr!(status.closing))
+    ));
     t.connection.mock_state(ConnectionState::Open);
     assert!(matches!(
         t.status_bar_hint(),

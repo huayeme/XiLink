@@ -21,45 +21,6 @@ fn assert_lowercase_files(dir: &TestDir) {
 }
 
 #[test]
-fn portable_names_preserve_existing_settings_after_an_edit() {
-    let dir = TestDir::new();
-    let mut original = AppConfig::default();
-    original.serial_preferences.show_timestamp = true;
-    fs::write(
-        dir.0.join("XiLink.json"),
-        serde_json::to_vec(&original).unwrap(),
-    )
-    .unwrap();
-    let lock = File::create(dir.0.join("XiLink.json.lock")).unwrap();
-    lock.try_lock().unwrap();
-
-    let path = dir.0.join(CONFIG_FILE);
-    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
-    assert_eq!(config, original);
-    config.serial_preferences.append_crlf = true;
-    assert!(file
-        .save(&config)
-        .unwrap_err()
-        .starts_with(&tr!(config.busy, error = "")));
-    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, original);
-    drop(lock);
-    file.save(&config).unwrap();
-    file.save(&config).unwrap();
-    assert_lowercase_files(&dir);
-    assert_eq!(ConfigFile::open_at(path).unwrap().0, config);
-}
-
-#[test]
-fn portable_names_leave_invalid_legacy_settings_untouched() {
-    let dir = TestDir::new();
-    let legacy = dir.0.join("XiLink.json");
-    fs::write(&legacy, b"invalid").unwrap();
-    assert!(ConfigFile::open_at(dir.0.join(CONFIG_FILE)).is_err());
-    assert_eq!(dir.only_child(), legacy);
-    assert_eq!(fs::read(legacy).unwrap(), b"invalid");
-}
-
-#[test]
 fn first_launch_and_repeated_saves_round_trip_every_setting() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
