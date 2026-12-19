@@ -1,0 +1,51 @@
+#![windows_subsystem = "windows"]
+#![forbid(clippy::disallowed_methods, clippy::disallowed_types)]
+
+mod app;
+mod core;
+mod modules;
+
+use eframe::egui;
+use xilink_ui::Window;
+
+fn main() -> Result<(), eframe::Error> {
+    let (notices, inbox) = core::events::NoticeInbox::new();
+
+    let _log_guard = core::logger::init(notices.clone());
+
+    let (app_name, options) = native_window();
+    eframe::run_native(
+        app_name,
+        options,
+        Box::new(|cc| {
+            Window::setup(cc, Some(include_bytes!("static/HarmonyOS.ttf")));
+            Ok(Box::new(app::MyApp::new(notices, inbox)))
+        }),
+    )
+}
+
+fn native_window() -> (&'static str, eframe::NativeOptions) {
+    let icon_data = if let Ok(image) = image::load_from_memory_with_format(
+        include_bytes!("static/XiLink.png"),
+        image::ImageFormat::Png,
+    ) {
+        let image = image.into_rgba8();
+        let (width, height) = image.dimensions();
+        Some(std::sync::Arc::new(egui::IconData {
+            rgba: image.into_raw(),
+            width,
+            height,
+        }))
+    } else {
+        None
+    };
+
+    (env!("CARGO_PKG_NAME"), Window::native_options(icon_data))
+}
+
+#[test]
+fn taskbar_title_is_only_the_app_name() {
+    let (app_name, options) = native_window();
+    let title = options.viewport.title.as_deref().unwrap_or(app_name);
+    assert_eq!(title, "XiLink");
+}

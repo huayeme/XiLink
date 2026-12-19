@@ -1,0 +1,49 @@
+[package]
+name = "XiLink"
+version = "0.0.1"
+edition = "2021"
+authors = ["XiLink"]
+description = "Portable serial terminal for Windows"
+license = "Apache-2.0"
+
+[workspace]
+members = ["src/components", "i18n"]
+default-members = [".", "src/components", "i18n"]
+resolver = "2"
+
+[dependencies]
+xilink_i18n = { path = "i18n" }
+xilink_ui = { path = "src/components" }
+eframe = { version = "0.38.0", default-features = false, features = [
+    "accesskit", "clipboard", "default_fonts", "glow",
+    "wayland", "web_screen_reader", "x11",
+] }
+egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+flume = { version = "0.12.0", default-features = false }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+memchr = "2.8.4"
+chrono = "0.4.46"
+tracing-appender = "0.2.5"
+serialport = "4.10.1"
+
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell_Common",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[build-dependencies]
+winres = "0.1.12"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"

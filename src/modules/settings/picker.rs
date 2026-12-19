@@ -1,0 +1,93 @@
+use std::path::{Path, PathBuf};
+use xilink_i18n::tr;
+
+#[cfg(windows)]
+pub(super) fn owner(frame: &eframe::Frame) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn owner(_: &eframe::Frame) -> Option<isize> {
+    None
+}
+
+#[cfg(windows)]
+pub(super) fn choose_directory(
+    owner: Option<isize>,
+    folder: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    let run = || -> windows::core::Result<Option<PathBuf>> {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+            let _apartment = Apartment;
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let options =
+                FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT;
+            dialog.SetTitle(&HSTRING::from(tr!(directory.choose)))?;
+            dialog.SetOptions(options | FOS_PICKFOLDERS)?;
+            if let Some(folder) = folder {
+                let folder = folder.ancestors().find(|candidate| candidate.is_dir());
+                if let Some(folder) = folder {
+                    let readable_path = folder.to_str().map(|_| super::display_path(folder));
+                    let path = readable_path
+                        .as_deref()
+                        .map(std::ffi::OsStr::new)
+                        .unwrap_or_else(|| folder.as_os_str());
+                    let wide: Vec<_> = path.encode_wide().chain([0]).collect();
+                    if let Ok(item) =
+                        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                    {
+                        let _ = dialog.SetFolder(&item);
+                    }
+                }
+            }
+            let owner = owner.map(|raw| HWND(raw as *mut std::ffi::c_void));
+            if let Err(error) = dialog.Show(owner) {
+                return if error.code() == ERROR_CANCELLED.to_hresult() {
+                    Ok(None)
+                } else {
+                    Err(error)
+                };
+            }
+            let display_name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = std::ffi::OsString::from_wide(display_name.as_wide());
+            CoTaskMemFree(Some(display_name.as_ptr().cast()));
+            Ok(Some(PathBuf::from(path)))
+        }
+    };
+    run().map_err(|error| tr!(directory.picker_failed, error = error))
+}
+
+#[cfg(not(windows))]
+pub(super) fn choose_directory(
+    _: Option<isize>,
+    _: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    Err(tr!(directory.windows_only).to_owned())
+}

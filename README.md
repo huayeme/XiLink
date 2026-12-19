@@ -1,0 +1,73 @@
+# XiLink
+
+XiLink 是一款用于 Windows x64 的便携式串口调试工具，支持 UTF-8 文本和十六进制数据收发、时间戳显示、收发统计及原始数据记录。
+
+## 下载与运行
+
+从 [GitHub Releases](https://github.com/huayeme/XiLink/releases/latest) 下载文件名以 `Windows-x86_64.zip` 结尾的压缩包，解压到可写目录，运行 `XiLink.exe`。无需安装。
+
+## 基本用法
+
+1. 连接设备，在「串口设置」中选择 COM 端口。若未列出设备，点击「刷新串口」。
+2. 按设备要求设置通信参数，点击「打开串口」。默认参数为 115200 波特、8 位数据位、无校验、1 位停止位（8N1）。
+3. 在「数据发送」中输入指令，点击「发送」或按 `Ctrl+Enter`。在「收发记录」中查看设备响应。
+4. 通信结束或需要修改串口参数时，点击「关闭串口」。
+
+### 数据格式
+
+发送格式与接收格式可分别设置。下表以发送 `AT` 指令为例，列出不同输入对应的字节序列。
+
+| 发送格式 | 输入内容 | 追加 CRLF | 发送字节（HEX） |
+| --- | --- | --- | --- |
+| UTF-8 | `AT` | 否 | `41 54` |
+| UTF-8 | `AT` | 是 | `41 54 0D 0A` |
+| HEX | `41 54 0D 0A` | 否 | `41 54 0D 0A` |
+
+单次发送上限为 256 KiB，按 UTF-8 编码或 HEX 解码后的字节数计算，自动追加的 CRLF 除外。发送统计按串口驱动已接受的字节数计算，设备是否收到指令需根据应答判断。
+
+### 自动保存
+
+在「设置 → 自动保存」中选择原始数据（BIN）、收发日志（UTF-8）或两者。此功能默认关闭，设置在下次打开串口时生效。
+
+每次连接使用独立目录，接收和发送的原始字节分别写入 `*-rx.bin` 和 `*-tx.bin`。默认每 30 分钟或单个文件达到 64 MiB 时分段。暂停显示或清空界面记录不会中断通信和文件写入。
+
+## 本地文件
+
+以下路径均相对于 `XiLink.exe` 所在目录。
+
+| 路径 | 用途 |
+| --- | --- |
+| `XiLink.json` | 外观、收发偏好和自动保存设置 |
+| `XiLink.json.lock` | 多个实例写入配置时使用的锁文件 |
+| `logs/` | 程序运行日志 |
+| `data/` | 默认收发记录目录，可在设置中更改 |
+
+串口号、通信参数和发送草稿仅在本次运行期间保留。收发记录以明文或原始字节保存，分享前请检查其中的敏感信息。
+
+## 从源码构建
+
+在 Windows x64 上安装 [Rustup](https://rustup.rs/)。使用 MSVC 工具链时，还需安装 Visual Studio 生成工具中的「使用 C++ 的桌面开发」工作负载和 Windows SDK。
+
+在仓库根目录运行以下 PowerShell 命令。Rust 版本由 [rust-toolchain.toml](rust-toolchain.toml) 指定。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP "XiLink-build"
+cargo build --locked --release --bin XiLink
+```
+
+可执行文件位于 `$env:CARGO_TARGET_DIR\release\XiLink.exe`。界面文案来自 [i18n/zh-CN.json](i18n/zh-CN.json)，与字体、图标一同编入程序。
+
+## 回归测试
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo test --locked --workspace --release
+```
+
+自动化测试使用模拟串口和独立的临时目录。串口热插拔、持续收发和多显示器缩放需在 Windows 实机验证。
+
+## 许可证
+
+XiLink 采用 [Apache License 2.0](LICENSE) 许可。字体与图标的来源及许可见[第三方资源说明](THIRD_PARTY_NOTICES.md)。

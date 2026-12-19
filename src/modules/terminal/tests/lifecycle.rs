@@ -1,0 +1,326 @@
+use super::*;
+use xilink_i18n::tr;
+
+impl Terminal {
+    pub(crate) fn mock_port_list(&mut self) {
+        let (tx, scan) = flume::bounded(1);
+        tx.send(Ok(vec!["mock".to_owned()])).unwrap();
+        self.initial_port_scan = false;
+        self.port_scan = Some(scan);
+    }
+}
+
+#[test]
+fn startup_uses_standard_port_defaults() {
+    let terminal = Terminal::new();
+    assert!(terminal.initial_port_scan);
+    assert_eq!(terminal.baud_rate_str, "115200");
+    assert_eq!(terminal.data_bits, serialport::DataBits::Eight);
+    assert_eq!(terminal.parity, serialport::Parity::None);
+    assert_eq!(terminal.stop_bits, serialport::StopBits::One);
+}
+
+#[test]
+fn live_preferences_reformat_history_respect_pause_and_change_the_next_send() {
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, bg_rx) = serial::event_channel(Wake::default());
+    let (bg_tx, sends) = flume::bounded(1);
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, bg_rx, Some(bg_tx)),
+        draft: Draft::with_text("41".into()),
+        ..Default::default()
+    };
+    let now = Local::now();
+    events.data(CaptureDirection::Rx, now, b"OK", None);
+    t.handle_background_events(&app, Default::default());
+    t.records.refresh_rx_display(Default::default());
+    assert_eq!(t.records.lines()[0].text(), "OK");
+    let prefs = SerialPreferences {
+        receive_format: DisplayMode::Hex,
+        send_format: DisplayMode::Hex,
+        show_timestamp: true,
+        append_crlf: true,
+        ..Default::default()
+    };
+    t.records.refresh_rx_display(prefs);
+    let formatted = format!("{} 4F 4B", now.format("[%H:%M:%S.%3f]"));
+    assert_eq!(t.records.lines()[0].text(), formatted);
+    t.draft.send_data(&t.connection, &app, prefs);
+    assert_eq!(sends.try_recv().unwrap().bytes, b"A\r\n");
+    t.records.set_paused(true, prefs);
+    t.records.set_paused(true, Default::default());
+    assert_eq!(
+        t.records.display_format(Default::default()),
+        (DisplayMode::Hex, true)
+    );
+    t.records.refresh_rx_display(Default::default());
+    assert_eq!(t.records.lines()[0].text(), formatted);
+    t.records.set_paused(false, Default::default());
+    assert_eq!(t.records.lines()[0].text(), "OK");
+}
+
+#[test]
+fn port_scans_preserve_user_choice_and_never_switch_a_live_connection() {
+    let ctx = egui::Context::default();
+    let (app, notices) = crate::core::events::record_notices();
+    let mut t = Terminal::default();
+    let scan = |t: &mut Terminal, notify, ports: &[&str]| {
+        let (tx, rx) = flume::bounded(1);
+        tx.send(Ok(ports.iter().map(|p| p.to_string()).collect()))
+            .unwrap();
+        t.port_scan = Some(rx);
+        t.notify_port_scan = notify;
+        t.poll_ports(&ctx, &app);
+        assert!(t.port_scan.is_none());
+    };
+    scan(&mut t, false, &["COM3", "COM4"]);
+    assert!(notices.is_empty());
+    assert_eq!(t.selected_port, "COM3");
+    t.selected_port = "COM4".into();
+    scan(&mut t, true, &["COM3", "COM4"]);
+    assert_eq!(t.selected_port, "COM4");
+    t.connection.mock_state(ConnectionState::Open);
+    scan(&mut t, true, &["COM5"]);
+    assert_eq!(t.selected_port, "COM4");
+    let (events, rx) = serial::event_channel(Wake::default());
+    t.connection = Connection::mock(ConnectionState::Open, rx, None);
+    events.control(BackgroundEvent::Closed(None));
+    t.handle_background_events(&app, Default::default());
+    assert!(t.selected_port.is_empty());
+    scan(&mut t, true, &["COM5"]);
+    assert!(t.selected_port.is_empty());
+    assert_eq!(notices.len(), 3);
+}
+
+#[test]
+fn no_device_and_invalid_baud_are_rejected_before_spawning_a_worker() {
+    let (app, notices) = crate::core::events::record_notices();
+    let mut t = Terminal::default();
+    t.toggle_port(&app, egui::Context::default(), &Default::default());
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(crate::core::events::Notice { is_error: true, .. })
+    ));
+    t.selected_port = "mock".into();
+    for rate in ["", "0", "-1", "115.2k", "4294967296"] {
+        t.baud_rate_str = rate.into();
+        t.toggle_port(&app, egui::Context::default(), &Default::default());
+        assert_eq!(t.connection.state(), ConnectionState::Closed);
+        assert!(!t.connection.has_worker());
+        assert!(
+            matches!(notices.try_recv(), Ok(crate::core::events::Notice { is_error: true, text }) if text.contains(tr!(serial.invalid_baud)))
+        );
+    }
+}
+
+#[test]
+fn open_close_and_reopen_never_join_records_from_different_sessions() {
+    let (app, _notices) = crate::core::events::record_notices();
+    let ctx = egui::Context::default();
+    let (events, bg_rx) = serial::event_channel(ctx.clone().into());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Opening, bg_rx, None),
+        ..Default::default()
+    };
+    assert!(t.is_connecting());
+    events.control(BackgroundEvent::Opened("COM3".into()));
+    events.data(CaptureDirection::Rx, Local::now(), b"first", None);
+    t.handle_background_events(&app, Default::default());
+    assert!(t.is_open());
+    t.toggle_port(&app, ctx.clone(), &Default::default());
+    t.toggle_port(&app, ctx, &Default::default());
+    assert!(t.connection.close_requested());
+    assert!(t.is_closing());
+    events.control(BackgroundEvent::Closed(None));
+    t.handle_background_events(&app, Default::default());
+    assert_eq!(t.connection.state(), ConnectionState::Closed);
+    events.control(BackgroundEvent::Opened("COM4".into()));
+    events.data(CaptureDirection::Rx, Local::now(), b"second", None);
+    t.handle_background_events(&app, Default::default());
+    t.records.refresh_rx_display(Default::default());
+    assert_eq!(
+        t.records
+            .lines()
+            .iter()
+            .map(LogLine::text)
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    drop(events);
+    t.handle_background_events(&app, Default::default());
+    assert_eq!(t.connection.state(), ConnectionState::Closed);
+}
+
+#[test]
+fn full_and_disconnected_send_queues_do_not_lose_or_lock_the_draft() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (bg_tx, rx) = flume::bounded(0);
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, Default::default(), Some(bg_tx)),
+        draft: Draft::with_text("AT".into()),
+        ..Default::default()
+    };
+    t.draft.send_data(&t.connection, &app, Default::default());
+    assert!(!t.draft.send_pending());
+    assert!(
+        matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: true }) if text.contains(tr!(serial.queue_full)))
+    );
+    drop(rx);
+    t.draft.send_data(&t.connection, &app, Default::default());
+    assert!(!t.draft.send_pending());
+    assert_eq!(t.draft.text(), "AT");
+    assert!(
+        matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: true }) if text.contains(tr!(serial.disconnected)))
+    );
+}
+
+#[test]
+fn unchanged_unconfirmed_draft_is_reported_without_duplication() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (bg_tx, _rx) = flume::bounded(1);
+    let (events, rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, Some(bg_tx)),
+        draft: Draft::with_text("AT".into()),
+        ..Default::default()
+    };
+    t.draft.send_data(&t.connection, &app, Default::default());
+    events.control(BackgroundEvent::Closed(None));
+    t.handle_background_events(&app, Default::default());
+    assert_eq!(t.draft.text(), "AT");
+    assert!(!t.draft.has_recoverable_draft());
+    assert!(!t.draft.send_pending());
+    assert!(
+        matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: true }) if text.contains("0/2"))
+    );
+}
+
+#[test]
+fn text_and_hex_use_byte_limits_and_append_crlf_after_decoding() {
+    for invalid in [
+        "",
+        " ",
+        "0",
+        "0xFF",
+        "FF,00",
+        "ZZ",
+        tr!(sample.full_width_hex),
+    ] {
+        assert!(Draft::decode_payload(invalid, DisplayMode::Hex, true).is_err());
+    }
+    assert_eq!(
+        Draft::decode_payload("00 aB\tff\n", DisplayMode::Hex, true).unwrap(),
+        [0, 171, 255, 13, 10]
+    );
+    assert_eq!(
+        Draft::decode_payload(concat!(tr!(sample.first), "\n"), DisplayMode::Ascii, true).unwrap(),
+        concat!(tr!(sample.first), "\n\r\n").as_bytes()
+    );
+    let text = tr!(sample.star).repeat(MAX_PAYLOAD_BYTES / 4);
+    assert_eq!(
+        Draft::decode_payload(&text, DisplayMode::Ascii, false)
+            .unwrap()
+            .len(),
+        256 * 1024
+    );
+    assert!(Draft::validate_payload(&(text + "x"), DisplayMode::Ascii).is_err());
+    let hex = "00  ".repeat(MAX_PAYLOAD_BYTES);
+    assert_eq!(
+        Draft::decode_payload(&hex, DisplayMode::Hex, false)
+            .unwrap()
+            .len(),
+        256 * 1024
+    );
+    assert!(Draft::validate_payload(&(hex + " "), DisplayMode::Hex).is_err());
+}
+
+#[test]
+fn byte_counters_round_and_promote_decimal_units() {
+    for (n, expected) in [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1000, "1.00 KB"),
+        (1235, "1.24 KB"),
+        (999_995, "1.00 MB"),
+        (1_000_000_000, "1.00 GB"),
+    ] {
+        assert_eq!(format_bytes(n), expected);
+    }
+}
+
+#[test]
+fn a_capture_error_is_not_replaced_by_a_late_open_notice() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (events, bg_rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Opening, bg_rx, None),
+        ..Default::default()
+    };
+    t.connection.mock_recording()("directory unavailable");
+    events.control(BackgroundEvent::Opened("mock".into()));
+    t.handle_background_events(&app, Default::default());
+    assert!(t.is_open());
+    assert!(notices.is_empty());
+    assert_eq!(
+        t.capture_error().map(AsRef::as_ref),
+        Some(tr!(capture.stopped, reason = "directory unavailable").as_str())
+    );
+}
+
+#[test]
+fn status_distinguishes_open_capture_and_capture_failure_after_disconnect() {
+    let mut t = Terminal::default();
+    assert!(matches!(t.status_bar_hint(), (Status::Idle, _)));
+    t.connection.mock_state(ConnectionState::Opening);
+    assert!(matches!(t.status_bar_hint(), (Status::Pending, _)));
+    t.connection.mock_state(ConnectionState::Open);
+    assert!(matches!(
+        t.status_bar_hint(),
+        (Status::Active, tr!(status.connected))
+    ));
+    let (app, _notices) = crate::core::events::record_notices();
+    let (_events, rx) = serial::event_channel(Wake::default());
+    t.connection = Connection::mock(ConnectionState::Open, rx, None);
+    let fail = t.connection.mock_recording();
+    assert!(
+        matches!(t.status_bar_hint(),(Status::Active, message) if message == tr!(status.recording))
+    );
+    fail("failure");
+    t.handle_background_events(&app, Default::default());
+    assert!(
+        matches!(t.status_bar_hint(),(Status::Error, message) if message == tr!(status.failed))
+    );
+    t.connection.mock_state(ConnectionState::Closed);
+    assert!(
+        matches!(t.status_bar_hint(),(Status::Error, message) if message == tr!(status.previous_failed))
+    );
+}
+
+#[test]
+fn late_capture_failure_only_belongs_to_the_connection_that_started_it() {
+    let (app, _notices) = crate::core::events::record_notices();
+    let (_events, rx) = serial::event_channel(Wake::default());
+    let mut terminal = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, None),
+        ..Default::default()
+    };
+    let old = terminal.connection.mock_recording();
+    let current = terminal.connection.mock_recording();
+    old("previous");
+    terminal.handle_background_events(&app, Default::default());
+    assert!(terminal.capture_error().is_none());
+    assert!(matches!(
+        terminal.status_bar_hint(),
+        (Status::Active, tr!(status.recording))
+    ));
+    current("current");
+    terminal.handle_background_events(&app, Default::default());
+    assert_eq!(
+        terminal.capture_error().map(AsRef::as_ref),
+        Some(tr!(capture.stopped, reason = "current").as_str())
+    );
+    assert!(matches!(
+        terminal.status_bar_hint(),
+        (Status::Error, tr!(status.failed))
+    ));
+}

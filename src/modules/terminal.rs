@@ -1,0 +1,544 @@
+use super::format_choice;
+use crate::core::config::{CapturePreferences, SerialPreferences};
+use crate::core::events::{Notices, Wake};
+use eframe::egui;
+use std::sync::Arc;
+use xilink_i18n::tr;
+use xilink_ui::{controls, controls::Status, Icon, PanelLimit, ThemeConfig, ThreePanelLayout};
+
+mod draft;
+mod records;
+mod serial;
+#[cfg(test)]
+mod tests;
+use draft::Draft;
+use records::Records;
+use serial::{BackgroundEvent, Connection, ConnectionState, PortSettings};
+
+const COMMON_BAUD_RATES: [&str; 13] = [
+    "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400", "460800",
+    "921600", "1000000", "2000000",
+];
+
+const HEADER_TOOLS: usize = 3;
+const BYTES_PER_KB: u64 = 1_000;
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = [
+        tr!(stats.kilobytes),
+        tr!(stats.megabytes),
+        tr!(stats.gigabytes),
+        tr!(stats.terabytes),
+        tr!(stats.petabytes),
+        tr!(stats.exabytes),
+    ];
+    let mut unit = 0;
+    let mut divisor = 1u64;
+    while unit < UNITS.len() && bytes / divisor >= BYTES_PER_KB {
+        divisor *= BYTES_PER_KB;
+        unit += 1;
+    }
+    if unit == 0 {
+        return tr!(stats.byte_count, bytes = bytes);
+    }
+    let mut hundredths = (u128::from(bytes) * 100 + u128::from(divisor / 2)) / u128::from(divisor);
+    if hundredths >= 100_000 && unit < UNITS.len() {
+        unit += 1;
+        hundredths = 100;
+    }
+    tr!(
+        stats.scaled_bytes,
+        whole = hundredths / 100,
+        fraction = hundredths % 100,
+        unit = UNITS[unit - 1]
+    )
+}
+
+pub struct Terminal {
+    connection: Connection,
+    records: Records,
+    draft: Draft,
+    available_ports: Vec<String>,
+    port_scan: Option<flume::Receiver<Result<Vec<String>, String>>>,
+    initial_port_scan: bool,
+    notify_port_scan: bool,
+    selected_port: String,
+    baud_rate_str: String,
+    data_bits: serialport::DataBits,
+    parity: serialport::Parity,
+    stop_bits: serialport::StopBits,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            connection: Connection::default(),
+            records: Records::default(),
+            draft: Draft::default(),
+            available_ports: Vec::new(),
+            port_scan: None,
+            initial_port_scan: false,
+            notify_port_scan: false,
+            selected_port: String::new(),
+            baud_rate_str: "115200".to_string(),
+            data_bits: serialport::DataBits::Eight,
+            parity: serialport::Parity::None,
+            stop_bits: serialport::StopBits::One,
+        }
+    }
+}
+
+impl Terminal {
+    pub fn layout() -> ThreePanelLayout {
+        ThreePanelLayout::new(xilink_ui::PanelConfig {
+            sidebar_ratio: 0.25,
+            bottom_ratio: 0.20,
+            min_sidebar: 228.,
+            max_sidebar: 360.,
+            min_content: 280.,
+            min_bottom: 100.,
+            max_sidebar_ratio: 0.35,
+            max_bottom_ratio: 0.70,
+            min_bottom_ratio_cap: 0.40,
+        })
+    }
+
+    pub fn new() -> Self {
+        Self {
+            initial_port_scan: true,
+            ..Self::default()
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.connection.state() == ConnectionState::Open
+    }
+
+    fn is_connecting(&self) -> bool {
+        self.connection.state() == ConnectionState::Opening
+    }
+
+    fn is_closing(&self) -> bool {
+        self.connection.state() == ConnectionState::Closing
+    }
+
+    fn refresh_ports(&mut self, ctx: &egui::Context, notify: bool) -> std::io::Result<()> {
+        if self.port_scan.is_some() {
+            return Ok(());
+        }
+        let (tx, rx) = flume::bounded(1);
+        let wake = Wake::from(ctx.clone());
+        std::thread::Builder::new()
+            .name(concat!(env!("CARGO_PKG_NAME"), "-port-list").to_owned())
+            .spawn(move || {
+                let result = serialport::available_ports()
+                    .map(|ports| ports.into_iter().map(|port| port.port_name).collect())
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(result);
+                wake.now();
+            })?;
+        self.port_scan = Some(rx);
+        self.notify_port_scan = notify;
+        Ok(())
+    }
+
+    pub fn poll_ports(&mut self, ctx: &egui::Context, tx: &Notices) {
+        if std::mem::take(&mut self.initial_port_scan) {
+            if let Err(error) = self.refresh_ports(ctx, false) {
+                tx.error(tr!(serial.scan_failed, error = error));
+            }
+        }
+        let Some(scan) = &self.port_scan else { return };
+        let result = match scan.try_recv() {
+            Ok(result) => result,
+            Err(flume::TryRecvError::Empty) => return,
+            Err(flume::TryRecvError::Disconnected) => Err(tr!(serial.scan_stopped).to_owned()),
+        };
+        self.port_scan = None;
+        match result {
+            Ok(ports) => {
+                self.available_ports = ports;
+                if self.connection.state() == ConnectionState::Closed {
+                    if self.selected_port.is_empty() && !self.notify_port_scan {
+                        self.selected_port =
+                            self.available_ports.first().cloned().unwrap_or_default();
+                    } else if !self.available_ports.contains(&self.selected_port) {
+                        self.selected_port.clear();
+                    }
+                }
+                if self.notify_port_scan {
+                    tx.info(tr!(serial.scan_result, count = self.available_ports.len()));
+                }
+            }
+            Err(error) => tx.error(tr!(serial.scan_failed, error = error)),
+        }
+    }
+
+    fn toggle_port(&mut self, app_tx: &Notices, ctx: egui::Context, capture: &CapturePreferences) {
+        match self.connection.state() {
+            ConnectionState::Open => {
+                self.connection.request_close();
+                ctx.request_repaint();
+            }
+            ConnectionState::Closed => self.open_port(app_tx, ctx, capture, serial::open_device),
+            ConnectionState::Opening | ConnectionState::Closing => {}
+        }
+    }
+
+    fn port_settings(&self) -> Result<PortSettings, &'static str> {
+        if self.selected_port.is_empty() {
+            return Err(if self.available_ports.is_empty() {
+                tr!(serial.connect_device)
+            } else {
+                tr!(serial.select_first)
+            });
+        }
+        let baud_rate = self
+            .baud_rate_str
+            .trim()
+            .parse::<std::num::NonZeroU32>()
+            .map_err(|_| tr!(serial.invalid_baud))?;
+        Ok(PortSettings {
+            name: self.selected_port.clone(),
+            baud_rate: baud_rate.get(),
+            data_bits: self.data_bits,
+            parity: self.parity,
+            stop_bits: self.stop_bits,
+        })
+    }
+
+    fn open_port<P: serial::SerialIo>(
+        &mut self,
+        app_tx: &Notices,
+        ctx: egui::Context,
+        capture: &CapturePreferences,
+        open: impl FnOnce(serialport::SerialPortBuilder) -> serialport::Result<P> + Send + 'static,
+    ) {
+        let settings = match self.port_settings() {
+            Ok(settings) => settings,
+            Err(message) => return app_tx.error(message),
+        };
+        if let Err(err) = self.connection.open(settings, capture, ctx.into(), open) {
+            app_tx.error(tr!(serial.start_failed, error = err));
+        }
+    }
+
+    pub fn handle_background_events(&mut self, app_tx: &Notices, prefs: SerialPreferences) {
+        self.connection.poll(app_tx, |event, previous| match event {
+            BackgroundEvent::Opened(_) => {}
+            BackgroundEvent::Data {
+                direction,
+                time,
+                bytes,
+                transfer,
+            } => {
+                self.records.record(direction, time, bytes, transfer);
+            }
+            BackgroundEvent::DisplayGap { rx_bytes, tx_bytes } => {
+                self.records.gap(rx_bytes, tx_bytes)
+            }
+            BackgroundEvent::SendDrained => self.draft.drained(),
+            BackgroundEvent::Closed(error) => {
+                if matches!(previous, ConnectionState::Open | ConnectionState::Closing) {
+                    self.records.end_session();
+                }
+                if !self.available_ports.contains(&self.selected_port) {
+                    self.selected_port.clear();
+                }
+                let interrupted = self.draft.interrupted(prefs);
+                match (error, interrupted) {
+                    (Some(error), Some(draft)) => app_tx.error(format!("{error}\n{draft}")),
+                    (Some(error), None) | (None, Some(error)) => app_tx.error(error),
+                    (None, None) if previous == ConnectionState::Closing => {
+                        app_tx.info(tr!(serial.closed))
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    pub(crate) fn capture_error(&self) -> Option<&Arc<str>> {
+        self.connection.capture_error()
+    }
+
+    pub fn status_bar_hint(&self) -> (Status, &'static str) {
+        match self.connection.state() {
+            ConnectionState::Closed if self.capture_error().is_some() => {
+                (Status::Error, tr!(status.previous_failed))
+            }
+            ConnectionState::Closed => (Status::Idle, tr!(status.disconnected)),
+            ConnectionState::Opening => (Status::Pending, tr!(status.opening)),
+            ConnectionState::Open if self.capture_error().is_some() => {
+                (Status::Error, tr!(status.failed))
+            }
+            ConnectionState::Open if self.connection.capturing() => {
+                (Status::Active, tr!(status.recording))
+            }
+            ConnectionState::Open => (Status::Active, tr!(status.connected)),
+            ConnectionState::Closing => (Status::Pending, tr!(status.closing)),
+        }
+    }
+
+    pub fn on_exit(&mut self, app_tx: &Notices, prefs: SerialPreferences) {
+        self.connection.shutdown();
+        self.handle_background_events(app_tx, prefs);
+        if self.connection.state() != ConnectionState::Closed && self.draft.send_pending() {
+            tracing::warn!(target: "serial", "{}", tr!(serial.undrained_exit));
+        }
+    }
+
+    fn config(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &ThemeConfig,
+        tx: &Notices,
+        prefs: &mut SerialPreferences,
+        capture: &CapturePreferences,
+    ) {
+        use serialport::{DataBits::*, Parity, StopBits};
+        let width = ui.available_width();
+        let form = controls::CompactForm::new(ui, t, tr!(port.baud));
+        let edit_w = form.field_width;
+        let can_configure = !self.is_open() && !self.is_connecting() && !self.is_closing();
+        ui.add_enabled_ui(can_configure, |ui| {
+            let port_menu = |ui: &mut egui::Ui, terminal: &mut Self, width: f32| {
+                let port = if terminal.selected_port.is_empty() {
+                    if terminal.port_scan.is_some() {
+                        tr!(port.scanning)
+                    } else if !terminal.available_ports.is_empty() {
+                        tr!(port.select)
+                    } else {
+                        tr!(port.empty)
+                    }
+                } else {
+                    terminal.selected_port.as_str()
+                };
+                let port = port.to_owned();
+                controls::combo_box(ui, t, "port", width, &port, |ui| {
+                    if terminal.available_ports.is_empty() {
+                        controls::label(ui, tr!(port.no_ports));
+                    }
+                    for port in &terminal.available_ports {
+                        controls::dropdown_value(
+                            ui,
+                            &mut terminal.selected_port,
+                            port.clone(),
+                            port,
+                        );
+                    }
+                });
+            };
+            let refresh = |ui: &mut egui::Ui, terminal: &mut Self| {
+                let scanning = terminal.port_scan.is_some();
+                let hint = if scanning {
+                    tr!(port.refreshing)
+                } else {
+                    tr!(port.refresh)
+                };
+                let response = controls::IconButton::new(t, Icon::Refresh, hint)
+                    .id("refresh-ports")
+                    .enabled(!scanning)
+                    .show(ui);
+                if response.clicked() {
+                    if let Err(error) = terminal.refresh_ports(ui.ctx(), true) {
+                        tx.error(tr!(serial.scan_failed, error = error));
+                    }
+                }
+            };
+            let refresh_space = controls::TOOL_SIZE + ui.spacing().item_spacing.x;
+            if form.stacked && edit_w < controls::COMPACT_SELECT_WIDTH + refresh_space {
+                ui.horizontal(|ui| {
+                    controls::label(ui, controls::field_label(t, tr!(port.name)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        refresh(ui, self);
+                    });
+                });
+                port_menu(ui, self, edit_w);
+            } else {
+                form.row(ui, tr!(port.name), |ui| {
+                    ui.horizontal(|ui| {
+                        port_menu(ui, self, edit_w - refresh_space);
+                        refresh(ui, self);
+                    });
+                });
+            }
+            form.row(ui, tr!(port.baud), |ui| {
+                controls::editable_combo(
+                    ui,
+                    t,
+                    "baud-rate",
+                    &mut self.baud_rate_str,
+                    edit_w,
+                    &COMMON_BAUD_RATES,
+                    tr!(port.common_baud),
+                );
+            });
+            form.select(
+                ui,
+                "data-bits",
+                tr!(port.data_bits),
+                &mut self.data_bits,
+                &[(Eight, "8"), (Seven, "7"), (Six, "6"), (Five, "5")],
+            );
+            form.select(
+                ui,
+                "parity",
+                tr!(port.parity),
+                &mut self.parity,
+                &[
+                    (Parity::None, tr!(port.none)),
+                    (Parity::Even, tr!(port.even)),
+                    (Parity::Odd, tr!(port.odd)),
+                ],
+            );
+            form.select(
+                ui,
+                "stop-bits",
+                tr!(port.stop_bits),
+                &mut self.stop_bits,
+                &[(StopBits::One, "1"), (StopBits::Two, "2")],
+            );
+        });
+        let btn = if self.is_connecting() {
+            tr!(port.opening)
+        } else if self.is_closing() {
+            tr!(port.closing)
+        } else if self.is_open() {
+            tr!(port.close)
+        } else {
+            tr!(port.open)
+        };
+        let variant = if self.is_open() || self.is_closing() {
+            controls::ButtonVariant::Danger
+        } else {
+            controls::ButtonVariant::Primary
+        };
+        let response = controls::Button::new(t, btn)
+            .id("connection")
+            .variant(variant)
+            .loading(self.is_connecting() || self.is_closing())
+            .show_width(ui, width);
+        if response.clicked() {
+            self.toggle_port(tx, ui.ctx().clone(), capture);
+        }
+        form.section(ui, Icon::Down, tr!(settings.receive), |ui| {
+            let (_, mut timestamp) = self.records.display_format(*prefs);
+            ui.add_enabled_ui(!self.records.paused(), |ui| {
+                if controls::switch(ui, t, width, tr!(settings.timestamp), &mut timestamp)
+                    .on_disabled_hover_text(tr!(records.timestamp_locked))
+                    .changed()
+                {
+                    prefs.show_timestamp = timestamp;
+                }
+            });
+            controls::switch(
+                ui,
+                t,
+                width,
+                tr!(settings.auto_scroll),
+                &mut prefs.auto_scroll,
+            );
+        });
+        form.section(ui, Icon::Up, tr!(settings.send), |ui| {
+            controls::switch(
+                ui,
+                t,
+                width,
+                tr!(settings.append_crlf),
+                &mut prefs.append_crlf,
+            );
+        });
+        form.section(ui, Icon::Chart, tr!(stats.title), |ui| {
+            let (rx_bytes, tx_bytes) = self.records.totals();
+            for (kind, tone, key, bytes) in [
+                (
+                    Icon::Down,
+                    controls::Tone::Accent,
+                    tr!(stats.received),
+                    rx_bytes,
+                ),
+                (
+                    Icon::Up,
+                    controls::Tone::Positive,
+                    tr!(stats.sent),
+                    tx_bytes,
+                ),
+            ] {
+                controls::metric_row(
+                    ui,
+                    t,
+                    kind,
+                    tone,
+                    key,
+                    &format_bytes(bytes),
+                    &tr!(stats.byte_count, bytes = bytes),
+                );
+            }
+        });
+    }
+
+    pub fn show_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &ThemeConfig,
+        tx: &Notices,
+        layout: &mut ThreePanelLayout,
+        prefs: &mut SerialPreferences,
+        capture: &CapturePreferences,
+    ) {
+        // Keep focused widgets alive for IME, shortcuts and popup interactions.
+        // Background events are always drained separately by App::logic.
+        if ui.opacity() == 0.0
+            && !self.draft.composing()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .is_some_and(|p| ui.max_rect().contains(p))
+                    || i.pointer.any_released()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { .. }
+                                | egui::Event::Ime(_)
+                                | egui::Event::MouseWheel { .. }
+                        )
+                    })
+            })
+        {
+            return;
+        }
+        let rects = layout.compute(ui.available_rect_before_wrap(), t.spacing());
+        controls::panel(ui, t, rects.sidebar, "connection", |ui| {
+            ui.horizontal(|ui| controls::heading(ui, t, Icon::Sliders, tr!(port.title)));
+            controls::divider(ui, t);
+            controls::vertical_scroll_area()
+                .id_salt("settings")
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.config(ui, t, tx, prefs, capture));
+        });
+        controls::panel(ui, t, rects.top, "receive", |ui| {
+            self.records.show(self.connection.state(), ui, t, tx, prefs)
+        });
+        controls::panel(ui, t, rects.bottom, "send", |ui| {
+            self.draft.show(&self.connection, ui, t, tx, prefs)
+        });
+        if let Some(limit) = layout.handle_splitters(
+            ui,
+            &rects,
+            tr!(layout.resize_sidebar),
+            tr!(layout.resize_draft),
+        ) {
+            let message = match limit {
+                PanelLimit::SidebarMin => tr!(layout.sidebar_min),
+                PanelLimit::SidebarMax => tr!(layout.sidebar_max),
+                PanelLimit::BottomMin => tr!(layout.draft_min),
+                PanelLimit::TopMin => tr!(layout.records_min),
+            };
+            tx.info(message);
+        }
+    }
+}
