@@ -32,6 +32,7 @@ struct Port {
     queued: std::cell::RefCell<VecDeque<u32>>,
     stop: Arc<Control>,
     stop_after: Option<usize>,
+    close_on_idle: bool,
     polls: Cell<usize>,
     probes: Option<Sender<()>>,
 }
@@ -78,6 +79,10 @@ impl Write for Port {
 impl SerialIo for Port {
     fn wait(&self, signal: &Signal, deadline: Option<Instant>) -> io::Result<()> {
         if self.rx.position() < self.rx.get_ref().len() as u64 || !self.queued.borrow().is_empty() {
+            return Ok(());
+        }
+        if self.close_on_idle && deadline.is_none() {
+            self.stop.close();
             return Ok(());
         }
         signal.wait_command(deadline)
@@ -230,18 +235,63 @@ fn interrupted_send_reports_exact_progress_and_preserves_the_new_draft() {
 }
 
 #[test]
+fn a_send_timeout_leaves_the_draft_and_reception_active() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (events, bg_rx) = event_channel(Wake::default());
+    let (bg_tx, requests) = flume::bounded(1);
+    let mut terminal = Terminal {
+        connection: Connection::mock(ConnectionState::Open, bg_rx, Some(bg_tx)),
+        draft: Draft::with_text("abc".into()),
+        ..Default::default()
+    };
+    let prefs = SerialPreferences::default();
+    terminal.draft.send_data(&terminal.connection, &app, prefs);
+    let request = requests.try_recv().unwrap();
+    request.accepted.store(1, Ordering::Relaxed);
+    terminal.draft.replace_draft("next".into());
+    events.control(BackgroundEvent::SendFailed(tr!(serial.stalled).into()));
+    events.data(CaptureDirection::Rx, Local::now(), b"OK", None);
+    terminal.handle_background_events(&app);
+    assert!(terminal.is_open());
+    assert!(!terminal.draft.send_pending());
+    assert_eq!(terminal.records.totals().0, 2);
+    assert!(notices
+        .try_iter()
+        .any(|n| n.is_error && n.text.contains("1/3")));
+    assert!(requests.is_empty());
+    terminal.draft.send_data(&terminal.connection, &app, prefs);
+    assert_eq!(requests.try_recv().unwrap().bytes, b"next");
+}
+
+#[test]
 fn blocked_zero_and_undrained_writes_never_confirm_success() {
-    for (queued, zero, accepted, error) in [
-        (vec![8], false, 0, tr!(serial.stalled).to_owned()),
-        (vec![0, 1], false, 3, tr!(serial.drain_timeout, queued = 1)),
+    for (queued, writes, accepted, error) in [
+        (vec![8], vec![], 0, tr!(serial.stalled).to_owned()),
+        (vec![0, 1], vec![], 3, tr!(serial.drain_timeout, queued = 1)),
+        (vec![], vec![Ok(0)], 0, tr!(serial.stalled).to_owned()),
+        #[cfg(windows)]
         (
-            vec![0],
-            true,
+            vec![],
+            vec![Err(io::Error::from_raw_os_error(
+                windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT as i32,
+            ))],
             0,
-            tr!(
-                serial.write_failed,
-                error = io::Error::from(ErrorKind::WriteZero)
-            ),
+            tr!(serial.stalled).to_owned(),
+        ),
+        #[cfg(windows)]
+        (
+            vec![],
+            vec![Err(io::Error::from_raw_os_error(
+                windows_sys::Win32::Foundation::ERROR_TIMEOUT as i32,
+            ))],
+            0,
+            tr!(serial.stalled).to_owned(),
+        ),
+        (
+            vec![],
+            vec![Ok(1), Err(ErrorKind::TimedOut.into())],
+            1,
+            tr!(serial.stalled).to_owned(),
         ),
     ] {
         let (tx, requests) = flume::bounded(1);
@@ -254,25 +304,33 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
         .unwrap();
         let mut port = Port {
             queued: std::cell::RefCell::new(queued.into()),
+            writes: writes.into(),
+            close_on_idle: true,
             ..Default::default()
         };
-        if zero {
-            port.writes.push_back(Ok(0));
-        }
-        let result = communicate(
-            &mut port,
-            &requests,
-            &events,
-            &mut None,
-            &Control::default(),
-            4,
-            Duration::ZERO,
+        let control = port.stop.clone();
+        assert_eq!(
+            communicate(
+                &mut port,
+                &requests,
+                &events,
+                &mut None,
+                &control,
+                4,
+                Duration::ZERO
+            ),
+            None
         );
-        assert_eq!(result.unwrap(), error);
         assert_eq!(progress.load(Ordering::Relaxed), accepted);
-        assert!(!receiver
-            .take()
-            .0
+        let (queue, _) = receiver.take();
+        assert_eq!(
+            queue
+                .iter()
+                .filter(|e| matches!(e, BackgroundEvent::SendFailed(reason) if *reason == error))
+                .count(),
+            1
+        );
+        assert!(!queue
             .iter()
             .any(|e| matches!(e, BackgroundEvent::SendDrained)));
     }
@@ -739,4 +797,46 @@ fn event_only_idle_port_sleeps_until_send_and_close() {
     assert_eq!(connection.state(), ConnectionState::Closed);
     assert_eq!(progress.accepted(), 5);
     assert_eq!(idle, Err(flume::RecvTimeoutError::Timeout));
+}
+
+#[test]
+fn send_timeout_keeps_the_session_open_for_the_next_request() {
+    for (queued, accepted) in [(vec![8], 0), (vec![0, 1], 3)] {
+        let (tx, requests) = flume::bounded(2);
+        for bytes in [b"abc".as_slice(), b"d"] {
+            tx.send(SendRequest {
+                bytes: bytes.to_vec(),
+                accepted: Arc::default(),
+            })
+            .unwrap();
+        }
+        let (events, receiver) = event_channel(Wake::default());
+        let mut port = Port {
+            queued: std::cell::RefCell::new(queued.into()),
+            stop_after: Some(accepted + 1),
+            ..Default::default()
+        };
+        let control = port.stop.clone();
+        let result = communicate(
+            &mut port,
+            &requests,
+            &events,
+            &mut None,
+            &control,
+            4,
+            Duration::ZERO,
+        );
+        assert_eq!(result, None);
+        assert_eq!(port.tx.len(), accepted + 1);
+        assert_eq!(port.tx.last(), Some(&b'd'));
+        assert_eq!(
+            receiver
+                .take()
+                .0
+                .iter()
+                .filter(|e| matches!(e, BackgroundEvent::SendDrained))
+                .count(),
+            1
+        );
+    }
 }

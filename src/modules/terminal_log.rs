@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const MAX_FRAGMENT_BYTES: usize = 1024;
 const MAX_DISPLAY_ROWS: usize = 20_000;
 
 pub(super) struct PacketData {
@@ -287,7 +286,7 @@ impl RecordBuilder {
     fn push(&mut self, packet: &PacketData, rows: &mut RawRows) {
         if rows.mode == DisplayMode::Hex {
             // A read is the only available RX boundary. TX has explicit transfer boundaries.
-            self.push_part(packet, 0..packet.bytes.len(), rows);
+            self.push_part(packet, 0..packet.bytes.len());
             if !packet.sent {
                 self.finish(rows);
             }
@@ -297,7 +296,7 @@ impl RecordBuilder {
         while offset < packet.bytes.len() {
             if self.bytes.last() == Some(&b'\r') {
                 if packet.bytes[offset] == b'\n' {
-                    self.push_part(packet, offset..offset + 1, rows);
+                    self.push_part(packet, offset..offset + 1);
                     offset += 1;
                 }
                 self.finish(rows);
@@ -307,7 +306,7 @@ impl RecordBuilder {
             }
             let remaining = &packet.bytes[offset..];
             let len = memchr2(b'\r', b'\n', remaining).map_or(remaining.len(), |index| index + 1);
-            self.push_part(packet, offset..offset + len, rows);
+            self.push_part(packet, offset..offset + len);
             offset += len;
             if self.bytes.last() == Some(&b'\n') {
                 self.finish(rows);
@@ -315,28 +314,19 @@ impl RecordBuilder {
         }
     }
 
-    fn push_part(&mut self, packet: &PacketData, part: Range<usize>, rows: &mut RawRows) {
-        let mut start = part.start;
-        while start < part.end {
-            let row = self.fragment.get_or_insert_with(|| RawRow {
-                position: LogPosition(packet.id, start),
-                time: packet.time,
-                sent: packet.sent,
-                record: self
-                    .record
-                    .get_or_insert_with(|| Rc::new(OnceCell::new()))
-                    .clone(),
-                bytes: self.bytes.len()..self.bytes.len(),
-            });
-            let available = MAX_FRAGMENT_BYTES - row.bytes.len();
-            let end = part.end.min(start + available);
-            self.bytes.extend_from_slice(&packet.bytes[start..end]);
-            start = end;
-            row.bytes.end = self.bytes.len();
-            if row.bytes.len() == MAX_FRAGMENT_BYTES {
-                self.flush_fragment(rows, false);
-            }
-        }
+    fn push_part(&mut self, packet: &PacketData, part: Range<usize>) {
+        let row = self.fragment.get_or_insert_with(|| RawRow {
+            position: LogPosition(packet.id, part.start),
+            time: packet.time,
+            sent: packet.sent,
+            record: self
+                .record
+                .get_or_insert_with(|| Rc::new(OnceCell::new()))
+                .clone(),
+            bytes: self.bytes.len()..self.bytes.len(),
+        });
+        self.bytes.extend_from_slice(&packet.bytes[part]);
+        row.bytes.end = self.bytes.len();
     }
 
     fn flush_fragment(&mut self, rows: &mut RawRows, finished: bool) {
@@ -371,7 +361,7 @@ impl TextStream {
     // The ring only appends and evicts from its front. Its leading fragment can
     // shift on every read, so keep the bytes and re-index, not re-decode, them.
     fn render(&mut self, packets: &[&Packet], timestamp: bool) -> Vec<LogLine> {
-        let data = packets.iter().map(|packet| match packet {
+        let mut data = packets.iter().map(|packet| match packet {
             Packet::Data(data) => data,
             _ => unreachable!(),
         });
@@ -390,34 +380,18 @@ impl TextStream {
             raw.extend_from_slice(&packet.bytes);
             self.last_id = Some(packet.id);
         }
-        let payload = &self.bytes[offset..];
-        let count = payload.len().div_ceil(MAX_FRAGMENT_BYTES);
-        let mut lines = Vec::with_capacity(count.min(MAX_DISPLAY_ROWS));
-        let mut start = count.saturating_sub(MAX_DISPLAY_ROWS) * MAX_FRAGMENT_BYTES;
-        let mut total = 0;
-        for packet in data {
-            let packet_start = total;
-            total += packet.bytes.len();
-            while start < total {
-                let position = LogPosition(packet.id, start - packet_start);
-                let visible = ascii_display_bytes(payload, &(start..start + MAX_FRAGMENT_BYTES));
-                start += MAX_FRAGMENT_BYTES;
-                if !visible.is_empty() {
-                    lines.push(LogLine {
-                        position,
-                        sent: false,
-                        text: Rc::new(LineText {
-                            source: LineSource::Continuous(Rc::clone(&self.bytes)),
-                            bytes: offset + visible.start..offset + visible.end,
-                            time: timestamp.then_some(packet.time),
-                            mode: DisplayMode::Ascii,
-                            formatted: OnceCell::new(),
-                        }),
-                    });
-                }
-            }
-        }
-        lines
+        let first = data.next().expect("nonempty stream");
+        vec![LogLine {
+            position: LogPosition(first.id, 0),
+            sent: false,
+            text: Rc::new(LineText {
+                source: LineSource::Continuous(Rc::clone(&self.bytes)),
+                bytes: offset..self.bytes.len(),
+                time: timestamp.then_some(first.time),
+                mode: DisplayMode::Ascii,
+                formatted: OnceCell::new(),
+            }),
+        }]
     }
 }
 
@@ -586,16 +560,18 @@ mod tests {
         let text = cache.render(&packets, DisplayMode::Ascii, false);
         assert_eq!(formatted(&text), 0);
         let hex = cache.render(&packets, DisplayMode::Hex, true);
-        assert_eq!(hex.len(), 16_384);
-        let expected = format!("[{}] {}41", now.format("%H:%M:%S.%3f"), "41 ".repeat(1023));
-        for line in &hex[8000..8010] {
+        assert_eq!(hex.len(), 4096);
+        let expected = format!("[{}] {}41", now.format("%H:%M:%S.%3f"), "41 ".repeat(4095));
+        for line in &hex[2000..2010] {
             assert_eq!(line.text(), expected);
         }
         assert_eq!(formatted(&hex), 10);
-        assert_eq!(text[8000].text(), "A".repeat(1024));
+        assert_eq!(text.len(), 1);
+        assert_eq!(text[0].text().len(), 16 * 1024 * 1024);
+        assert!(text[0].text().bytes().all(|byte| byte == b'A'));
         let again = cache.render(&packets, DisplayMode::Hex, true);
         assert_eq!(formatted(&again), 10);
-        assert!(std::ptr::eq(again[8000].text(), hex[8000].text()));
+        assert!(std::ptr::eq(again[2000].text(), hex[2000].text()));
         assert_eq!(again.last().unwrap().text(), expected);
         assert_eq!(formatted(&again), 11);
     }
@@ -632,6 +608,30 @@ mod tests {
         assert_eq!(output.len(), 20_000);
         assert_eq!(output.first().unwrap().text(), "2000");
         assert_eq!(output.last().unwrap().text(), "21999");
+    }
+
+    #[test]
+    fn long_transfers_have_one_timestamp_and_one_direction_marker() {
+        let now = Local::now();
+        let packets = [
+            Packet::fragment(now, vec![b'A'; 1024], true, Some((1, false))),
+            Packet::fragment(now, vec![b'B'; 1025], true, Some((1, true))),
+            Packet::fragment(now, b"next".to_vec(), true, Some((2, true))),
+        ];
+        let mut cache = LogCache::default();
+        for mode in [DisplayMode::Ascii, DisplayMode::Hex] {
+            let lines = cache.render(&packets, mode, true);
+            assert_eq!(lines.len(), 2);
+            let body = if mode == DisplayMode::Ascii {
+                format!("{}{}", "A".repeat(1024), "B".repeat(1025))
+            } else {
+                format!("{}{}42", "41 ".repeat(1024), "42 ".repeat(1024))
+            };
+            assert_eq!(
+                lines[0].text(),
+                format!("[{}] >>> {body}", now.format("%H:%M:%S.%3f"))
+            );
+        }
     }
 
     #[test]

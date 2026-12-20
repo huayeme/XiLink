@@ -531,3 +531,56 @@ fn full_size_hex_draft_reuses_layout_and_only_meshes_the_viewport() {
     .textures_delta
     .clear();
 }
+
+#[test]
+fn a_single_long_record_only_lays_out_visible_columns() {
+    let theme = ThemeConfig::default();
+    for line in [
+        "0123456789".repeat(3000),
+        tr!(sample.line).trim().repeat(2000),
+    ] {
+        let ctx = egui::Context::default();
+        let mut view = DataView::new("long");
+        let text = format!("start{line}end");
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(480., 180.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    theme.apply(ui);
+                    view.show(ui, &theme, &[&text], false, |row| (row.as_str(), false));
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = frame(vec![]);
+        assert!(first.starts_with("start"));
+        assert!(first.len() < 2048, "laid out {} bytes", first.len());
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(120., 40.)),
+            egui::Event::MouseWheel {
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-1_000_000., 0.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..12 {
+            frame(vec![]);
+        }
+        let last = frame(vec![]);
+        assert!(last.ends_with("end"));
+        assert!(last.len() < 2048);
+    }
+}

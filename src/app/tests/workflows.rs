@@ -17,7 +17,7 @@ impl Session {
     fn start(root: &TestDir) -> Self {
         let (tx, rx) = NoticeInbox::new();
         let mut app = MyApp::from_config(tx, rx, config::open_at(root.0.join("xilink.json")));
-        app.terminal.mock_port_list();
+        app.terminal.select_mock_port();
         app.settings = SettingsModule::with_mock_default_path(root.0.join("data"));
         let mut session = Self {
             app,

@@ -103,31 +103,43 @@ fn file_safety_damaged_and_oversized_files_are_rejected_without_overwrite() {
 }
 
 #[test]
-fn file_safety_lock_contention_is_retryable_but_stale_windows_cannot_overwrite_changes() {
+fn file_safety_last_window_save_wins_and_keeps_latest_unknown_fields() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
-    let (mut config, first) = ConfigFile::open_at(path.clone()).unwrap();
-    let (_, second) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut a, first) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut b, second) = ConfigFile::open_at(path.clone()).unwrap();
+    a.runtime_log_enabled = true;
+    first.save(&a).unwrap();
+    let mut json = serde_json::to_value(&a).unwrap();
+    json["extra"] = serde_json::json!(42);
+    json["serial_preferences"]["new"] = serde_json::json!("keep");
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    b.serial_preferences.append_crlf = true;
+    second.save(&b).unwrap();
+    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, b);
+    a.drag_transparent_enabled = false;
+    first.save(&a).unwrap();
+    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, a);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["extra"], 42);
+    assert_eq!(saved["serial_preferences"]["new"], "keep");
+}
+
+#[test]
+fn file_safety_lock_contention_waits_for_the_previous_save() {
+    let dir = TestDir::new();
+    let path = dir.0.join(CONFIG_FILE);
+    let (config, file) = ConfigFile::open_at(path.clone()).unwrap();
     let lock = File::create(path.with_extension("json.lock")).unwrap();
     lock.try_lock().unwrap();
-    assert!(first
-        .save(&config)
-        .unwrap_err()
-        .starts_with(&tr!(config.busy, error = "")));
+    let (tx, rx) = flume::bounded(1);
+    let worker = std::thread::spawn(move || tx.send(file.save(&config)).unwrap());
+    let premature = rx.recv_timeout(std::time::Duration::from_millis(60));
     drop(lock);
-    first.save(&config).unwrap();
-    config.drag_transparent_enabled = false;
-    config.runtime_log_enabled = true;
-    assert!(second
-        .save(&config)
-        .unwrap_err()
-        .contains(tr!(config.conflict)));
-    assert!(
-        ConfigFile::open_at(path)
-            .unwrap()
-            .0
-            .drag_transparent_enabled
-    );
+    worker.join().unwrap();
+    assert_eq!(premature, Err(flume::RecvTimeoutError::Timeout));
+    rx.recv().unwrap().unwrap();
+    assert!(path.is_file());
 }
 
 #[test]
@@ -245,19 +257,6 @@ fn file_safety_failed_saves_leave_all_files_intact() {
     let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
     config.appearance = Appearance::Dark;
     let before = root.snapshot();
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .open(root.0.join("xilink.json.lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    assert!(file
-        .save(&config)
-        .unwrap_err()
-        .starts_with(&tr!(config.busy, error = "")));
-    drop(lock);
-    assert_eq!(root.snapshot(), before);
-
     let original = fs::metadata(&path).unwrap().permissions();
     let mut readonly = original.clone();
     readonly.set_readonly(true);

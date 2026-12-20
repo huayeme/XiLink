@@ -329,6 +329,49 @@ fn receive_and_send_format_controls_change_only_their_own_bytes() {
 }
 
 #[test]
+fn copy_preserves_long_lines_and_real_line_breaks() {
+    let mut screen = TestUi::new();
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, bg_rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Closed, bg_rx, None),
+        ..Default::default()
+    };
+    let theme = ThemeConfig::default();
+    let mut frame = |t: &mut Terminal, tool: Option<&str>| {
+        t.handle_background_events(&app);
+        t.records.refresh_rx_display(Default::default());
+        let input = tool.map(|name| screen.click(name)).into_iter().collect();
+        screen.frame(input, |ui| {
+            theme.apply(ui);
+            t.records.show(
+                t.connection.state(),
+                ui,
+                &theme,
+                &app,
+                &mut Default::default(),
+            );
+        })
+    };
+    let long = format!(
+        "{}{}{}",
+        "A".repeat(1023),
+        tr!(sample.cent),
+        "B".repeat(2049)
+    );
+    let input = format!("{long}\r\nnext");
+    for bytes in input.as_bytes().chunks(1024) {
+        events.data(CaptureDirection::Rx, Local::now(), bytes, None);
+    }
+    frame(&mut t, None);
+    let copied = frame(&mut t, Some(tr!(records.copy)));
+    assert!(copied
+        .iter()
+        .any(|c| matches!(c, OutputCommand::CopyText(s) if s == &format!("{long}\nnext"))));
+    assert_eq!(t.records.lines().len(), 2);
+}
+
+#[test]
 fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
     let mut screen = TestUi::new();
     let (app, _notices) = crate::core::events::record_notices();

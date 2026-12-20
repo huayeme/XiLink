@@ -170,10 +170,12 @@ fn dragging_fades_text_without_copying_its_layout() {
 }
 
 #[test]
-fn alt_and_drag_transparency_preserve_content_and_restore_opacity_in_both_themes() {
+fn only_enabled_drag_changes_opacity_in_both_themes() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         for (alt, drag, enabled, expected) in [
-            (true, false, false, 0.),
+            (true, false, false, 1.),
+            (true, false, true, 1.),
+            (true, true, false, 1.),
             (false, true, true, 0.),
             (false, true, false, 1.),
         ] {

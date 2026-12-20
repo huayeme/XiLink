@@ -2,7 +2,8 @@ use super::*;
 use xilink_i18n::tr;
 
 impl Terminal {
-    pub(crate) fn mock_port_list(&mut self) {
+    pub(crate) fn select_mock_port(&mut self) {
+        self.selected_port = "mock".into();
         let (tx, scan) = flume::bounded(1);
         tx.send(Ok(vec!["mock".to_owned()])).unwrap();
         self.initial_port_scan = false;
@@ -75,7 +76,10 @@ fn port_scans_preserve_user_choice_and_never_switch_a_live_connection() {
     };
     scan(&mut t, false, &["COM3", "COM4"]);
     assert!(notices.is_empty());
-    assert_eq!(t.selected_port, "COM3");
+    assert!(t.selected_port.is_empty());
+    scan(&mut t, false, &["COM3"]);
+    assert!(t.selected_port.is_empty());
+    assert!(matches!(t.port_settings(), Err(message) if message == tr!(serial.select_first)));
     t.selected_port = "COM4".into();
     scan(&mut t, true, &["COM3", "COM4"]);
     assert_eq!(t.selected_port, "COM4");

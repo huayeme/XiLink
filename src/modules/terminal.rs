@@ -158,13 +158,10 @@ impl Terminal {
         match result {
             Ok(ports) => {
                 self.available_ports = ports;
-                if self.connection.state() == ConnectionState::Closed {
-                    if self.selected_port.is_empty() && !self.notify_port_scan {
-                        self.selected_port =
-                            self.available_ports.first().cloned().unwrap_or_default();
-                    } else if !self.available_ports.contains(&self.selected_port) {
-                        self.selected_port.clear();
-                    }
+                if self.connection.state() == ConnectionState::Closed
+                    && !self.available_ports.contains(&self.selected_port)
+                {
+                    self.selected_port.clear();
                 }
                 if self.notify_port_scan {
                     tx.info(tr!(serial.scan_result, count = self.available_ports.len()));
@@ -238,6 +235,13 @@ impl Terminal {
                 self.records.gap(rx_bytes, tx_bytes)
             }
             BackgroundEvent::SendDrained => self.draft.drained(),
+            BackgroundEvent::SendFailed(error) => {
+                let message = match self.draft.interrupted() {
+                    Some(progress) => format!("{error}\n{progress}"),
+                    None => error,
+                };
+                app_tx.error(message);
+            }
             BackgroundEvent::Closed(error) => {
                 if matches!(previous, ConnectionState::Open | ConnectionState::Closing) {
                     self.records.end_session();

@@ -176,12 +176,6 @@ impl ConfigFile {
 
     fn save(&self, config: &AppConfig) -> Result<(), String> {
         let mut snapshot = self.snapshot.lock().map_err(|err| err.to_string())?;
-        let bytes = config
-            .to_saved_json(snapshot.as_deref())
-            .map_err(|err| tr!(config.serialize_failed, error = err))?;
-        if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(tr!(config.save_too_large).to_owned());
-        }
         let lock_path = self.path.with_extension("json.lock");
         let lock_path = resolve_portable_path(&lock_path)
             .map_err(|err| err.to_string())?
@@ -193,16 +187,28 @@ impl ConfigFile {
             .truncate(false)
             .open(lock_path)
             .map_err(|err| tr!(config.lock_failed, error = err))?;
-        lock.try_lock()
-            .map_err(|err| tr!(config.busy, error = err))?;
-        if read_config(&self.path)? != *snapshot {
-            return Err(tr!(config.conflict).to_owned());
+        lock.lock()
+            .map_err(|err| tr!(config.lock_failed, error = err))?;
+        let current = read_config(&self.path)?;
+        if current != *snapshot {
+            let valid = current
+                .as_deref()
+                .is_some_and(|bytes| AppConfig::from_saved_json(bytes).is_ok());
+            if !valid {
+                return Err(tr!(config.conflict).to_owned());
+            }
         }
-        if snapshot.as_deref() != Some(&bytes) {
+        let bytes = config
+            .to_saved_json(current.as_deref())
+            .map_err(|err| tr!(config.serialize_failed, error = err))?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(tr!(config.save_too_large).to_owned());
+        }
+        if current.as_deref() != Some(&bytes) {
             replace_config(&self.path, &bytes)
                 .map_err(|err| tr!(config.write_failed, error = err))?;
-            *snapshot = Some(bytes);
         }
+        *snapshot = Some(bytes);
         Ok(())
     }
 }

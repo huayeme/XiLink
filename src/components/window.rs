@@ -70,8 +70,7 @@ impl Window {
 
         let ctx = &root.ctx().clone();
         let current_time = ctx.input(|i| i.time);
-        let is_peeking =
-            (drag_transparent && self.is_dragging_window) || ctx.input(|i| i.modifiers.alt);
+        let is_peeking = drag_transparent && self.is_dragging_window;
         if self.last_appearance != Some(theme.appearance)
             || root.spacing().interact_size.y != theme::field_height(root, theme)
         {

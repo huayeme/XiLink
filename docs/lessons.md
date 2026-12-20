@@ -95,7 +95,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 15　配置损坏、文件锁冲突与外部修改 · 取舍
 
-占锁失败后，释放锁并再次修改配置，验证保存成功。加载失败时只允许本次会话修改，保留原文件。另一个窗口已经改过文件时，写入前比较磁盘内容与原始快照，拒绝覆盖新内容。用独立临时目录分别测试损坏文件、占锁和双窗口写入。[`load_error_allows`](../src/app/tests.rs) · [`lock_contention`](../src/core/config/tests.rs)
+多个窗口依次取得文件锁。写入时读取磁盘上的最新配置，保留未知字段，已知设置以最后一次保存为准。原文件损坏或被移走时停止写入。用独立临时目录测试锁释放后继续保存、两个窗口交替保存和原文件保护。[`load_error_allows`](../src/app/tests.rs) · [`lock_contention`](../src/core/config/tests.rs)
 
 ## 通知与状态栏
 
@@ -127,11 +127,11 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 21　刷新串口列表后选中了另一台设备 · 防回归
 
-首次扫描可以默认选第一项。手动刷新保留有效选择，通信期间不切换设备。模拟列表从 COM3、COM4 变成仅有 COM5，确认当前连接仍是 COM4，断开后清除失效选择，不擅自切到 COM5。[`port_scans_preserve`](../src/modules/terminal/tests/lifecycle.rs)
+首次扫描只列出设备，由用户选择串口。手动刷新保留有效选择，通信期间不切换设备。模拟列表从 COM3、COM4 变成仅有 COM5，确认当前连接仍是 COM4，断开后清除失效选择，不擅自切到 COM5。[`port_scans_preserve`](../src/modules/terminal/tests/lifecycle.rs)
 
 ### 22　发送按钮点过了，设备究竟收到没有 · 取舍
 
-Windows 串口线程等待收发事件、发送请求或关闭通知。请求入队、驱动接受字节、输出排空、设备应答是四件事。统计按驱动接受的字节计算，排空前阻止重复发送，设备执行结果依协议应答判断。模拟部分写入、写入零字节和输出一直未排空，检查没有提前确认成功。[`event_only_idle_port`](../src/modules/terminal/serial/tests.rs) · [`blocked_zero_and_undrained`](../src/modules/terminal/serial/tests.rs) · [`separate_sends_are_confirmed`](../src/modules/terminal/serial/tests.rs)
+Windows 串口线程等待收发事件、发送请求或关闭通知。请求入队、驱动接受字节、输出排空、设备应答是四件事。统计按驱动接受的字节计算，设备执行结果依协议应答判断。写入停滞或等待排空超时时，提示本次发送进度，保持串口打开。模拟部分写入、写入零字节和输出一直未排空，检查未误报成功、未重发，且可以继续收发。[`event_only_idle_port`](../src/modules/terminal/serial/tests.rs) · [`blocked_zero_and_undrained`](../src/modules/terminal/serial/tests.rs) · [`separate_sends_are_confirmed`](../src/modules/terminal/serial/tests.rs)
 
 ### 23　断线时旧草稿覆盖了正在输入的新指令 · 防回归
 
@@ -267,7 +267,7 @@ Get-ChildItem -LiteralPath ./target -Directory -Name
 
 **先确认谁在接收输入。** 窗口里的事件会被多个控件看到。给发送框保留 9,000 行草稿，再修改波特率和设置页的分段大小。此前两次输入分别生成 9,096 和 9,154 个节点，按焦点和事件目标分派后为 95 和 153 个。长草稿在非编辑帧保留完整可访问值，只提交可见行和边界缓冲行绘制。实际编辑、输入法组合和发给该框的辅助操作仍由完整编辑器处理。复查滚动后选区、输入法定位和跨屏复制。[整窗输入测试](../src/app/tests/workflows.rs) · [发送框测试](../src/components/controls/data/tests.rs) · [混排选区测试](../src/components/controls/data/draft/tests.rs)
 
-**再检查绘制之前的工作。** 收发记录早已按可见行绘制，切换 HEX 却会提前生成所有行的字符串。用 16 MiB 模拟数据切换格式并读取 10 行，原先转换 16,384 行。现在先确定行边界、格式和时间戳，首次读取时才转换这 10 行。复制全部记录时仍读取全部保留行，暂停和淘汰遵循原来的快照规则。[记录格式化测试](../src/modules/terminal_log.rs) · [历史容量与统计测试](../src/modules/terminal/tests/stress.rs)
+**再检查绘制之前的工作。** 收发记录早已按可见行绘制，切换 HEX 却会提前生成所有行的字符串。将 16 MiB 无换行数据按每次 4 KiB 送入，文本模式保留一整行，切换至 HEX 显示 4,096 行。读取其中 10 行时只转换这 10 行。长行按视口排版，复制时保留整行。复制全部记录时仍读取全部保留行，暂停和淘汰遵循原来的快照规则。[记录格式化测试](../src/modules/terminal_log.rs) · [历史容量与统计测试](../src/modules/terminal/tests/stress.rs)
 
 ## 后续记录
 

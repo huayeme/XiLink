@@ -19,15 +19,17 @@ fn a_sustained_stream_keeps_only_the_latest_5000_packets() {
         let frame =
             t.records.last_refresh().unwrap_or_else(Instant::now) + Duration::from_millis(41);
         t.records.refresh_rx_frame(&ctx, frame, Default::default());
-        assert_eq!(t.records.lines().len(), ((batch + 1) * 256).min(5000));
+        assert_eq!(t.records.lines().len(), 1);
     }
     assert_eq!(t.records.totals().0, 32 * 1024 * 1024);
     assert_eq!(t.records.omitted().0, 0);
     let (a, b) = t.records.packets();
     assert_eq!(a.len() + b.len(), 5000);
-    for (index, line) in t.records.lines().iter().enumerate() {
+    let data = t.records.lines()[0].text().as_bytes();
+    assert_eq!(data.len(), 5000 * 1024);
+    for (index, chunk) in data.chunks(1024).enumerate() {
         let byte = b'A' + ((32768 - 5000 + index) % 26) as u8;
-        assert_eq!(line.text().as_bytes(), &[byte; 1024]);
+        assert_eq!(chunk, &[byte; 1024]);
     }
 }
 

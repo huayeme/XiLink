@@ -62,6 +62,7 @@ pub(super) enum BackgroundEvent {
         tx_bytes: u64,
     },
     SendDrained,
+    SendFailed(String),
 }
 
 #[derive(Default)]
@@ -120,7 +121,10 @@ impl EventSender {
     pub(super) fn control(&self, event: BackgroundEvent) -> bool {
         debug_assert!(matches!(
             event,
-            BackgroundEvent::Opened(_) | BackgroundEvent::Closed(_) | BackgroundEvent::SendDrained
+            BackgroundEvent::Opened(_)
+                | BackgroundEvent::Closed(_)
+                | BackgroundEvent::SendDrained
+                | BackgroundEvent::SendFailed(_)
         ));
         self.update(Duration::ZERO, |queue| queue.events.push_back(event))
     }
@@ -480,6 +484,7 @@ pub(super) trait SerialIo: Read + Write {
 }
 
 struct PendingWrite {
+    transfer: u64,
     bytes: Vec<u8>,
     offset: usize,
     accepted: Arc<AtomicUsize>,
@@ -495,12 +500,7 @@ fn record_transfer(
 ) -> bool {
     let time = Local::now();
     if let Some(capture) = capture {
-        capture.record(
-            direction,
-            time,
-            bytes,
-            transfer.is_some_and(|(_, finished)| finished),
-        );
+        capture.record(direction, time, bytes, transfer);
     }
     events.data(direction, time, bytes, transfer)
 }
@@ -560,7 +560,6 @@ fn communicate(
     let mut closing = None;
     let mut closing_rx = 0;
     static NEXT_TRANSFER: AtomicU64 = AtomicU64::new(0);
-    let mut transfer = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
     loop {
         if let Some(capture) = capture.as_mut() {
             capture.flush_due();
@@ -636,7 +635,14 @@ fn communicate(
                     awaiting_drain = None;
                 }
                 Ok(queued) if accepted_at.elapsed() >= output_stall_timeout => {
-                    return Some(tr!(serial.drain_timeout, queued = queued));
+                    awaiting_drain = None;
+                    if !events.control(BackgroundEvent::SendFailed(tr!(
+                        serial.drain_timeout,
+                        queued = queued
+                    ))) {
+                        return None;
+                    }
+                    continue;
                 }
                 Ok(_) => {
                     if let Some(error) = wait(port, Some(accepted_at + output_stall_timeout)) {
@@ -651,6 +657,7 @@ fn communicate(
         if pending.is_none() {
             if let Ok(SendRequest { bytes, accepted }) = requests.try_recv() {
                 pending = Some(PendingWrite {
+                    transfer: NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed),
                     bytes,
                     accepted,
                     offset: 0,
@@ -670,10 +677,7 @@ fn communicate(
                 let end = (write.offset + size).min(write.bytes.len());
                 let bytes = &write.bytes[write.offset..end];
                 match port.write(bytes) {
-                    Ok(0) => {
-                        let error = io::Error::from(io::ErrorKind::WriteZero);
-                        return Some(tr!(serial.write_failed, error = error));
-                    }
+                    Ok(0) => {}
                     Ok(count) => {
                         let bytes = &bytes[..count];
                         write.offset += count;
@@ -685,14 +689,13 @@ fn communicate(
                             capture,
                             CaptureDirection::Tx,
                             bytes,
-                            Some((transfer, finished)),
+                            Some((write.transfer, finished)),
                         ) {
                             return None;
                         }
                         if finished {
                             awaiting_drain = Some(write.progress);
                             pending = None;
-                            transfer = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
                         }
                         continue;
                     }
@@ -702,17 +705,28 @@ fn communicate(
                     {
                         continue
                     }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::TimedOut
+                                | io::ErrorKind::WriteZero
+                                | io::ErrorKind::Interrupted
+                        ) => {}
                     Err(error) => return Some(tr!(serial.write_failed, error = error)),
                 }
+            } else if write.progress.elapsed() < output_stall_timeout {
+                if let Some(error) = wait(port, Some(write.progress + output_stall_timeout)) {
+                    return Some(error);
+                }
+                continue;
             }
-            if write.progress.elapsed() >= output_stall_timeout {
-                return Some(tr!(serial.stalled).to_owned());
+            pending = None;
+            if !events.control(BackgroundEvent::SendFailed(tr!(serial.stalled).to_owned())) {
+                return None;
             }
+            continue;
         }
-        let deadline = pending
-            .as_ref()
-            .map(|write| write.progress + output_stall_timeout);
-        if let Some(error) = wait(port, deadline) {
+        if let Some(error) = wait(port, None) {
             return Some(error);
         }
     }

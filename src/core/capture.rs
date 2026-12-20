@@ -14,9 +14,7 @@ use xilink_i18n::tr;
 #[cfg(test)]
 mod tests;
 
-const FREE_RESERVE: u64 = 256 * 1024 * 1024;
-const CHECK_INTERVAL: Duration = Duration::from_secs(1);
-const CHECK_BYTES: u64 = 1024 * 1024;
+const FLUSH_DELAY: Duration = Duration::from_secs(1);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const CHUNK_BYTES: usize = 16 * 1024;
 const QUEUE_BATCHES: usize = 512;
@@ -45,7 +43,7 @@ struct CaptureRecord {
     direction: CaptureDirection,
     time: DateTime<Local>,
     bytes: Vec<u8>,
-    end_of_send: bool,
+    transfer: Option<(u64, bool)>,
 }
 
 impl CaptureRecord {
@@ -179,7 +177,7 @@ impl CaptureSession {
         direction: CaptureDirection,
         time: DateTime<Local>,
         bytes: &[u8],
-        end_of_send: bool,
+        transfer: Option<(u64, bool)>,
     ) {
         let mut chunks = bytes.chunks(CHUNK_BYTES);
         while let Some(chunk) = chunks.next() {
@@ -195,7 +193,7 @@ impl CaptureSession {
                 direction,
                 time,
                 bytes: chunk.to_vec(),
-                end_of_send: end_of_send && chunks.len() == 0,
+                transfer: transfer.map(|(id, end)| (id, end && chunks.len() == 0)),
             });
             if self.batch_bytes >= BATCH_BYTES || self.batch.len() == BATCH_RECORDS {
                 self.flush_batch();
@@ -271,7 +269,6 @@ impl CaptureSession {
 struct CaptureLimits {
     segment_bytes: u64,
     segment_age: Duration,
-    disk_reserve: u64,
 }
 
 impl From<&CapturePreferences> for CaptureLimits {
@@ -281,7 +278,6 @@ impl From<&CapturePreferences> for CaptureLimits {
             segment_age: Duration::from_secs(
                 u64::from(preferences.segment_duration_minutes.max(1)) * 60,
             ),
-            disk_reserve: FREE_RESERVE,
         }
     }
 }
@@ -306,13 +302,7 @@ fn capture_worker(
             return;
         }
     };
-    let result = run_capture(
-        &directory,
-        preferences.into(),
-        &records,
-        outcome,
-        &mut available_space,
-    );
+    let result = run_capture(&directory, preferences.into(), &records, outcome);
     if let Err(err) = result {
         outcome.error(tr!(
             capture.directory_error,
@@ -327,10 +317,8 @@ fn run_capture(
     limits: CaptureLimits,
     records: &Receiver<Vec<CaptureRecord>>,
     outcome: &Completion,
-    probe: &mut impl FnMut(&Path) -> io::Result<u64>,
 ) -> io::Result<()> {
     let mut writer = CaptureWriter::new(directory, limits, Instant::now());
-    writer.check_space(0, Instant::now(), probe)?;
     let result = (|| {
         loop {
             let batch = if let Some(deadline) = writer.deadline() {
@@ -349,7 +337,7 @@ fn run_capture(
                 batch
             };
             for record in batch {
-                writer.write(&record, Instant::now(), probe)?;
+                writer.write(&record, Instant::now())?;
             }
         }
         Ok(())
@@ -398,8 +386,6 @@ struct CaptureWriter<'a> {
     limits: CaptureLimits,
     file: Option<CaptureFile>,
     started: Instant,
-    checked: Instant,
-    bytes_since_check: u64,
     text: Vec<u8>,
     pending_text: Option<CaptureRecord>,
     flush_at: Option<Instant>,
@@ -413,8 +399,6 @@ impl<'a> CaptureWriter<'a> {
             limits,
             file: None,
             started: now,
-            checked: now,
-            bytes_since_check: 0,
             text: Vec::new(),
             pending_text: None,
             flush_at: None,
@@ -422,12 +406,7 @@ impl<'a> CaptureWriter<'a> {
         }
     }
 
-    fn write(
-        &mut self,
-        record: &CaptureRecord,
-        now: Instant,
-        probe: &mut impl FnMut(&Path) -> io::Result<u64>,
-    ) -> io::Result<()> {
+    fn write(&mut self, record: &CaptureRecord, now: Instant) -> io::Result<()> {
         // Include any held UTF-8 suffix in the size check before accepting a record.
         let mut pending = self.prepare_text(record)?;
         if self.file.as_ref().is_some_and(|file| {
@@ -444,12 +423,6 @@ impl<'a> CaptureWriter<'a> {
                 tr!(capture.record_too_large),
             ));
         }
-        if self.file.is_none()
-            || now.duration_since(self.checked) >= CHECK_INTERVAL
-            || self.bytes_since_check + text_length >= CHECK_BYTES
-        {
-            self.check_space(text_length, now, probe)?;
-        }
         if self.file.is_none() {
             self.file = Some(CaptureFile::create(self.directory, record.time)?);
             self.started = now;
@@ -461,7 +434,7 @@ impl<'a> CaptureWriter<'a> {
             self.write_bytes(ready)?;
         }
         self.pending_text = pending.map(|(_, line)| line);
-        self.flush_at.get_or_insert(now + CHECK_INTERVAL);
+        self.flush_at.get_or_insert(now + FLUSH_DELAY);
         if self.pending_text.is_some() {
             self.last_partial = now;
         }
@@ -476,8 +449,11 @@ impl<'a> CaptureWriter<'a> {
         // Preview without consuming the previous line. Rotation can still put
         // this record in a different file and must then close that line first.
         let mut bytes = record.bytes.as_slice();
+        let end_of_send = record.transfer.is_some_and(|(_, end)| end);
         if let Some(mut previous) = self.pending_text.clone() {
-            if previous.direction == record.direction {
+            if previous.direction == record.direction
+                && previous.transfer.map(|t| t.0) == record.transfer.map(|t| t.0)
+            {
                 let consumed = previous.continue_utf8(bytes);
                 bytes = &bytes[consumed..];
             }
@@ -489,14 +465,14 @@ impl<'a> CaptureWriter<'a> {
             )?;
             if bytes.is_empty() {
                 return Ok(
-                    (!record.end_of_send && incomplete_utf8_suffix(&previous.bytes) != 0)
+                    (!end_of_send && incomplete_utf8_suffix(&previous.bytes) != 0)
                         .then_some((0, previous)),
                 );
             }
         }
         let offset = self.text.len();
         encode_line(&mut self.text, record.time, record.direction, bytes)?;
-        if !record.end_of_send && incomplete_utf8_suffix(bytes) != 0 {
+        if !end_of_send && incomplete_utf8_suffix(bytes) != 0 {
             return Ok(Some((
                 offset,
                 CaptureRecord {
@@ -512,7 +488,6 @@ impl<'a> CaptureWriter<'a> {
         let file = self.file.as_mut().expect("record has an active segment");
         file.output.write_all(&self.text[..length])?;
         file.length += length as u64;
-        self.bytes_since_check += length as u64;
         Ok(())
     }
 
@@ -535,36 +510,16 @@ impl<'a> CaptureWriter<'a> {
         if now.duration_since(self.started) >= self.limits.segment_age {
             return self.finish_segment(true);
         }
-        if now.duration_since(self.last_partial) >= CHECK_INTERVAL {
+        if now.duration_since(self.last_partial) >= FLUSH_DELAY {
             self.flush_pending_text()?;
         }
         self.flush_at = self
             .pending_text
             .as_ref()
-            .map(|_| self.last_partial + CHECK_INTERVAL);
+            .map(|_| self.last_partial + FLUSH_DELAY);
         if let Some(file) = &mut self.file {
             file.output.flush()?;
         }
-        Ok(())
-    }
-
-    fn check_space(
-        &mut self,
-        incoming: u64,
-        now: Instant,
-        probe: &mut impl FnMut(&Path) -> io::Result<u64>,
-    ) -> io::Result<()> {
-        let free = probe(self.directory).map_err(|err| {
-            io::Error::new(err.kind(), tr!(capture.space_check_failed, error = err))
-        })?;
-        if free < self.limits.disk_reserve.saturating_add(incoming) {
-            return Err(io::Error::new(
-                io::ErrorKind::StorageFull,
-                tr!(capture.disk_full),
-            ));
-        }
-        self.checked = now;
-        self.bytes_since_check = 0;
         Ok(())
     }
 
@@ -712,52 +667,4 @@ fn escape_hex(output: &mut Vec<u8>, bytes: &[u8]) {
             DIGITS[(byte & 15) as usize],
         ]);
     }
-}
-
-#[cfg(windows)]
-fn available_space(path: &Path) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            path: *const u16,
-            available: *mut u64,
-            total: *mut u64,
-            free: *mut u64,
-        ) -> i32;
-    }
-    let name: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0;
-    if unsafe {
-        GetDiskFreeSpaceExW(
-            name.as_ptr(),
-            &mut available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(available)
-}
-
-#[cfg(unix)]
-fn available_space(path: &Path) -> io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let info = unsafe { info.assume_init() };
-    Ok((u128::from(info.f_bavail) * u128::from(info.f_frsize)).min(u128::from(u64::MAX)) as u64)
-}
-
-#[cfg(not(any(windows, unix)))]
-fn available_space(_: &Path) -> io::Result<u64> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        tr!(capture.space_unsupported),
-    ))
 }

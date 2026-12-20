@@ -278,13 +278,7 @@ impl SettingsModule {
         );
         form_divider(ui, theme);
         let mut drag = config.get().drag_transparent_enabled;
-        if switch_row(
-            ui,
-            theme,
-            tr!(settings.transparent_drag),
-            Some(tr!(settings.alt_hint)),
-            &mut drag,
-        ) {
+        if switch_row(ui, theme, tr!(settings.transparent_drag), None, &mut drag) {
             config.apply(Change::TransparentDrag(drag));
         }
         form_divider(ui, theme);

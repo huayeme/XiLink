@@ -293,6 +293,45 @@ impl DataEditor<'_> {
     }
 }
 
+// Preserve one logical row and its scroll extent without shaping megabytes of offscreen text.
+fn visible_columns<'a>(ui: &Ui, font: &egui::FontId, text: &'a str) -> (f32, &'a str, f32) {
+    let clip = ui.clip_rect();
+    let origin = ui.cursor().left();
+    let left = f64::from((clip.left() - origin - 32.).max(0.));
+    let right = f64::from((clip.right() - origin + 32.).max(0.));
+    ui.fonts_mut(|fonts| {
+        let cell = f64::from(fonts.glyph_width(font, '0').max(1.));
+        if text.is_ascii() && !text.as_bytes().contains(&b'\t') {
+            let start = ((left / cell).floor() as usize).min(text.len());
+            let end = ((right / cell).ceil() as usize).min(text.len());
+            return (
+                (cell * start as f64) as f32,
+                &text[start..end],
+                (cell * text.len() as f64) as f32,
+            );
+        }
+
+        let (mut start, mut end, mut offset) = (0, 0, 0.);
+        let mut x = 0.;
+        for (index, ch) in text.char_indices() {
+            let width = match ch {
+                '\t' => 4. * cell,
+                ' '..='~' => cell,
+                _ => f64::from(fonts.glyph_width(font, ch)),
+            };
+            if x < right {
+                end = index + ch.len_utf8();
+            }
+            x += width;
+            if x < left {
+                start = index + ch.len_utf8();
+                offset = x;
+            }
+        }
+        (offset as f32, &text[start..end.max(start)], x as f32)
+    })
+}
+
 pub struct DataView<K = ()> {
     id: &'static str,
     at_bottom: bool,
@@ -418,14 +457,26 @@ impl<K: Ord> DataView<K> {
                     } else {
                         t.text_color
                     };
-                    let mut job = egui::text::LayoutJob::simple_singleline(
-                        text.to_owned(),
-                        data_font(t),
-                        color,
-                    );
+                    let font = data_font(t);
+                    let (offset, shown, width) = if text.len() > 4096 {
+                        visible_columns(ui, &font, text)
+                    } else {
+                        (0., text, 0.)
+                    };
+                    let mut job =
+                        egui::text::LayoutJob::simple_singleline(shown.to_owned(), font, color);
                     job.first_row_min_height = row_h;
                     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                    ui.add(egui::Label::new(galley).extend());
+                    if width > 0. {
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+                        let pos = rect.left_top() + vec2(offset, 0.);
+                        ui.place(
+                            Rect::from_min_size(pos, galley.size()),
+                            egui::Label::new(galley).extend(),
+                        );
+                    } else {
+                        ui.add(egui::Label::new(galley).extend());
+                    }
                 }
             }
         });

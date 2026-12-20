@@ -10,7 +10,6 @@ impl TestDir {
             CaptureLimits {
                 segment_bytes: 1024 * 1024,
                 segment_age: Duration::from_secs(60),
-                disk_reserve: 0,
             },
             start,
         )
@@ -21,16 +20,12 @@ impl TestDir {
     }
 }
 
-fn space(_: &Path) -> io::Result<u64> {
-    Ok(u64::MAX)
-}
-
 fn record(direction: CaptureDirection, time: DateTime<Local>, bytes: &[u8]) -> CaptureRecord {
     CaptureRecord {
         direction,
         time,
         bytes: bytes.to_vec(),
-        end_of_send: direction == Tx,
+        transfer: (direction == Tx).then_some((0, true)),
     }
 }
 
@@ -45,13 +40,9 @@ fn modbus_request_is_complete_before_the_reply() {
     let time = Local::now();
     let mut writer = dir.writer(now);
     let request = [1, 3, 0, 0, 0, 10, 0xc5, 0xcd];
-    writer
-        .write(&record(Tx, time, &request), now, &mut space)
-        .unwrap();
-    writer
-        .write(&record(Rx, time, b"OK"), now, &mut space)
-        .unwrap();
-    writer.maintain(now + CHECK_INTERVAL).unwrap();
+    writer.write(&record(Tx, time, &request), now).unwrap();
+    writer.write(&record(Rx, time, b"OK"), now).unwrap();
+    writer.maintain(now + FLUSH_DELAY).unwrap();
     let expected = format!(
         "{} TX \\x01\\x03\\x00\\x00\\x00\\n\\xC5\\xCD\n{} RX OK\n",
         timestamp(time),
@@ -63,18 +54,34 @@ fn modbus_request_is_complete_before_the_reply() {
 }
 
 #[test]
+fn partial_send_cannot_complete_a_character_with_the_next_send() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let time = Local::now();
+    let mut writer = dir.writer(now);
+    let mut first = record(Tx, time, &[0xc2]);
+    first.transfer = Some((1, false));
+    let mut next = record(Tx, time, &[0xa2]);
+    next.transfer = Some((2, true));
+    writer.write(&first, now).unwrap();
+    writer.write(&next, now).unwrap();
+    writer.finish_segment(true).unwrap();
+    let stamp = timestamp(time);
+    assert_eq!(
+        dir.log(&log_name(time)),
+        format!("{stamp} TX \\xC2\n{stamp} TX \\xA2\n")
+    );
+}
+
+#[test]
 fn two_separate_sends_never_form_one_character() {
     let dir = TestDir::new();
     let now = Instant::now();
     let time = Local::now();
     let later = time + Duration::from_secs(2);
     let mut writer = dir.writer(now);
-    writer
-        .write(&record(Tx, time, &[0xc2]), now, &mut space)
-        .unwrap();
-    writer
-        .write(&record(Tx, later, &[0xa2]), now, &mut space)
-        .unwrap();
+    writer.write(&record(Tx, time, &[0xc2]), now).unwrap();
+    writer.write(&record(Tx, later, &[0xa2]), now).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(
         dir.log(&log_name(time)),
@@ -101,9 +108,9 @@ fn capture_thread_preserves_send_boundaries_through_chunking_and_close() {
     let mut first = vec![b'A'; CHUNK_BYTES - 1];
     first.extend_from_slice(tr!(sample.first).as_bytes());
     first.push(0xc2);
-    session.record(Tx, time, &first, true);
-    session.record(Tx, time, &[0xa2], true);
-    session.record(Rx, time, b"OK\xcd", false);
+    session.record(Tx, time, &first, Some((1, true)));
+    session.record(Tx, time, &[0xa2], Some((2, true)));
+    session.record(Rx, time, b"OK\xcd", None);
     session.finish();
     assert_eq!(report.result(), Some(&Ok(())));
 
@@ -129,8 +136,8 @@ fn split_utf8_stays_readable_within_a_send_or_consecutive_reads() {
         let time = Local::now();
         for (i, byte) in text.bytes().enumerate() {
             let mut part = record(direction, time, &[byte]);
-            part.end_of_send = direction == Tx && i + 1 == text.len();
-            writer.write(&part, now, &mut space).unwrap();
+            part.transfer = (direction == Tx).then_some((1, i + 1 == text.len()));
+            writer.write(&part, now).unwrap();
         }
         writer.finish_segment(true).unwrap();
         let log = dir.log(&log_name(time));
@@ -153,9 +160,9 @@ fn an_incomplete_read_is_flushed_before_a_send_and_after_idle() {
         record(Tx, time, b"B"),
         record(Rx, time, b"\xA2\xCD"),
     ] {
-        writer.write(&rec, now, &mut space).unwrap();
+        writer.write(&rec, now).unwrap();
     }
-    writer.maintain(now + CHECK_INTERVAL).unwrap();
+    writer.maintain(now + FLUSH_DELAY).unwrap();
     let t = timestamp(time);
     let expected = format!("{t} RX A\\xC2\n{t} TX B\n{t} RX \\xA2\\xCD\n");
     assert_eq!(dir.log(&format!("{}.partial", log_name(time))), expected);
@@ -179,11 +186,7 @@ fn configured_minutes_rotate_files_from_the_first_record_at_the_exact_deadline()
     for (seconds, bytes) in [(0, b"A"), (119, b"B"), (120, b"C")] {
         let elapsed = Duration::from_secs(seconds);
         writer
-            .write(
-                &record(Rx, start_time + elapsed, bytes),
-                first + elapsed,
-                &mut space,
-            )
+            .write(&record(Rx, start_time + elapsed, bytes), first + elapsed)
             .unwrap();
     }
     writer.finish_segment(true).unwrap();
@@ -209,9 +212,7 @@ fn time_rotation_does_not_create_a_new_log_for_an_old_byte() {
     let now = Instant::now();
     let mut writer = dir.writer(now);
     let time = Local::now();
-    writer
-        .write(&record(Rx, time, b"A\xCD"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, time, b"A\xCD"), now).unwrap();
     writer.maintain(now + writer.limits.segment_age).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(dir.only_child(), dir.0.join(log_name(time)));
@@ -230,12 +231,8 @@ fn size_rotation_does_not_join_bytes_across_files() {
     let first = format!("{} RX A\\xC2\n", timestamp(time));
     let second = format!("{} RX \\xA2B\n", timestamp(time));
     writer.limits.segment_bytes = first.len() as u64;
-    writer
-        .write(&record(Rx, time, b"A\xC2"), now, &mut space)
-        .unwrap();
-    writer
-        .write(&record(Rx, time, b"\xA2B"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, time, b"A\xC2"), now).unwrap();
+    writer.write(&record(Rx, time, b"\xA2B"), now).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(dir.log(&log_name(time)), first);
     assert_eq!(
@@ -265,16 +262,10 @@ fn capture_rotates_at_the_encoded_byte_limit_including_both_directions() {
     let stamp = timestamp(time);
     let first = format!("{stamp} RX a\n{stamp} TX \\xFF\n");
     writer.limits.segment_bytes = first.len() as u64;
-    writer
-        .write(&record(Rx, time, b"a"), now, &mut space)
-        .unwrap();
-    writer
-        .write(&record(Tx, time, &[0xff]), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, time, b"a"), now).unwrap();
+    writer.write(&record(Tx, time, &[0xff]), now).unwrap();
     let next = time + Duration::from_millis(1);
-    writer
-        .write(&record(Tx, next, b"b"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Tx, next, b"b"), now).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(dir.log(&log_name(time)), first);
     assert_eq!(
@@ -305,27 +296,18 @@ fn readable_records_escape_control_bytes_and_keep_one_line_per_record() {
 }
 
 #[test]
-fn file_safety_low_space_refuses_new_data_and_leaves_existing_segment_marked_partial() {
+fn file_safety_actual_write_failure_leaves_the_partial_log_intact() {
     let root = TestDir::new();
-    let (tx, records) = flume::bounded(1);
+    let now = Instant::now();
     let time = Local::now();
-    tx.send(vec![
-        record(Rx, time, b"safe"),
-        record(Tx, time, &vec![0; CHECK_BYTES as usize]),
-    ])
-    .unwrap();
-    drop(tx);
-    let outcome = CaptureReport::new(Wake::default()).0;
-    let mut free = [u64::MAX, u64::MAX, FREE_RESERVE].into_iter();
-    let error = run_capture(
-        &root.0,
-        (&CapturePreferences::default()).into(),
-        &records,
-        &outcome,
-        &mut |_| Ok(free.next().unwrap_or(FREE_RESERVE)),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    let mut writer = root.writer(now);
+    writer.write(&record(Rx, time, b"safe"), now).unwrap();
+    let file = writer.file.as_mut().unwrap();
+    file.output.flush().unwrap();
+    file.output = BufWriter::new(File::open(&file.temporary).unwrap());
+    writer.write(&record(Tx, time, b"more"), now).unwrap();
+    assert!(writer.finish_segment(true).is_err());
+    drop(writer);
     assert_eq!(
         root.only_child(),
         root.0.join(format!("{}.partial", log_name(time)))
@@ -353,7 +335,7 @@ fn stalled_capture_queue_stops_once_without_blocking_or_publishing_a_complete_fi
         outcome: outcome.clone(),
     };
     for _ in 0..3 {
-        session.record(Rx, Local::now(), &[42; BATCH_BYTES], false);
+        session.record(Rx, Local::now(), &[42; BATCH_BYTES], None);
     }
     assert!(session.sender.is_none());
     assert!(outcome.interrupted.load(Ordering::Acquire));
@@ -371,7 +353,6 @@ fn stalled_capture_queue_stops_once_without_blocking_or_publishing_a_complete_fi
         (&CapturePreferences::default()).into(),
         &records,
         &outcome,
-        &mut space,
     )
     .unwrap();
     let partial = root.only_child();
@@ -448,13 +429,9 @@ fn log_only_records_both_directions_in_one_timestamped_file() {
     let now = Instant::now();
     let time = Local::now();
     let mut writer = dir.writer(now);
-    writer
-        .write(&record(Tx, time, b"AT\r\n"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Tx, time, b"AT\r\n"), now).unwrap();
     let later = time + Duration::from_millis(42);
-    writer
-        .write(&record(Rx, later, b"OK"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, later, b"OK"), now).unwrap();
     writer.finish_segment(true).unwrap();
     let name = log_name(time);
     assert_eq!(dir.only_child(), dir.0.join(&name));
@@ -474,9 +451,7 @@ fn file_safety_log_only_finishing_never_overwrites_a_file_added_during_capture()
     let now = Instant::now();
     let time = Local::now();
     let mut writer = dir.writer(now);
-    writer
-        .write(&record(Rx, time, b"first"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, time, b"first"), now).unwrap();
     let partial = dir.only_child();
     assert_eq!(partial, dir.0.join(format!("{}.partial", log_name(time))));
     let occupied = partial.with_extension("");
@@ -497,9 +472,7 @@ fn file_safety_existing_partial_is_never_reused_or_removed() {
     let existing = dir.0.join(format!("{}.partial", log_name(time)));
     fs::write(&existing, b"previous").unwrap();
     let mut writer = dir.writer(now);
-    writer
-        .write(&record(Rx, time, b"next"), now, &mut space)
-        .unwrap();
+    writer.write(&record(Rx, time, b"next"), now).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(fs::read(existing).unwrap(), b"previous");
     assert_eq!(
@@ -521,9 +494,7 @@ fn file_safety_segments_in_the_same_millisecond_preserve_every_existing_file() {
     let mut writer = dir.writer(now);
     writer.limits.segment_bytes = format!("{} RX A\n", timestamp(time)).len() as u64;
     for byte in b"ABC" {
-        writer
-            .write(&record(Rx, time, &[*byte]), now, &mut space)
-            .unwrap();
+        writer.write(&record(Rx, time, &[*byte]), now).unwrap();
     }
     writer.finish_segment(true).unwrap();
     let mut after = dir.snapshot();
@@ -536,17 +507,32 @@ fn file_safety_segments_in_the_same_millisecond_preserve_every_existing_file() {
 }
 
 #[test]
-fn event_only_flushing_an_idle_log_does_not_probe_free_space() {
+fn event_only_flushing_an_idle_log_waits_for_rotation() {
     let dir = TestDir::new();
     let now = Instant::now();
     let mut writer = dir.writer(now);
-    writer
-        .write(&record(Rx, Local::now(), b"X"), now, &mut space)
-        .unwrap();
-    assert_eq!(writer.deadline(), Some(now + CHECK_INTERVAL));
-    let checked = writer.checked;
-    writer.maintain(now + CHECK_INTERVAL).unwrap();
-    assert_eq!(writer.checked, checked);
+    writer.write(&record(Rx, Local::now(), b"X"), now).unwrap();
+    assert_eq!(writer.deadline(), Some(now + FLUSH_DELAY));
+    writer.maintain(now + FLUSH_DELAY).unwrap();
     assert_eq!(writer.deadline(), Some(now + writer.limits.segment_age));
     writer.finish_segment(true).unwrap();
+}
+
+#[test]
+fn file_safety_small_capture_needs_no_fixed_free_space_reserve() {
+    let root = TestDir::new();
+    let (tx, records) = flume::bounded(1);
+    tx.send(vec![record(Rx, Local::now(), b"test")]).unwrap();
+    drop(tx);
+    let outcome = CaptureReport::new(Wake::default()).0;
+    run_capture(
+        &root.0,
+        (&CapturePreferences::default()).into(),
+        &records,
+        &outcome,
+    )
+    .unwrap();
+    assert!(fs::read_to_string(root.only_child())
+        .unwrap()
+        .ends_with(" RX test\n"));
 }
