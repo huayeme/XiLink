@@ -5,10 +5,7 @@ use super::{
 use crate::theme::{data_font, line, COMPACT_GAP, DATA_ROW_GAP, SCROLL_INSET};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Layout, Rect, Response, Sense, TextStyle, Ui, UiBuilder};
-use std::time::Instant;
 
-mod diagnostics;
-pub use diagnostics::DragTrace;
 mod draft;
 #[cfg(test)]
 mod tests;
@@ -232,11 +229,6 @@ impl DataEditor<'_> {
             hint,
             submit_on_ctrl_enter,
         } = self;
-        let started = Instant::now();
-        let mut layout_us = 0;
-        let mut rows = 0;
-        let mut calls = 0;
-        let mut wrap = 0.;
         let submitted = submit_on_ctrl_enter && super::Composition::take_submit(ui, id);
         let line_height = data_row_height(ui);
         let inner = data_text_bounds(rect, line_height);
@@ -275,14 +267,7 @@ impl DataEditor<'_> {
             .show_viewport(&mut viewport, |ui, visible| {
                 composition.edit(ui, id, text, |ui, text| {
                     let mut layout = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
-                        let begin = Instant::now();
-                        let galley =
-                            draft::layout(ui, id, buffer.as_str(), t, width, line_height, visible);
-                        layout_us += begin.elapsed().as_micros() as u64;
-                        rows = galley.rows.len();
-                        wrap = galley.job.wrap.max_width;
-                        calls += 1;
-                        galley
+                        draft::layout(ui, id, buffer.as_str(), t, width, line_height, visible)
                     };
                     if preview {
                         let galley = layout(ui, text, ui.available_width());
@@ -304,16 +289,6 @@ impl DataEditor<'_> {
                 })
             })
             .inner;
-        let editor_us = started.elapsed().as_micros() as u64;
-        DragTrace::update(ui.ctx(), |trace| {
-            trace.editor_us += editor_us;
-            trace.layout_us += layout_us;
-            trace.calls += calls;
-            trace.rows = rows;
-            trace.bytes = text.len();
-            trace.width = inner.width();
-            trace.wrap = wrap;
-        });
         (response, submitted)
     }
 }
@@ -393,7 +368,6 @@ impl<K: Ord> DataView<K> {
         key: impl Fn(&T) -> K,
         line: impl Fn(&T) -> (&str, bool),
     ) {
-        let started = Instant::now();
         let area = ui.available_rect_before_wrap();
         let scroll_id = ui.make_persistent_id(egui::IdSalt::new(self.id));
         if std::mem::take(&mut self.reset_scroll) {
@@ -468,8 +442,5 @@ impl<K: Ord> DataView<K> {
             self.anchor = rows.get(first).map(|row| (first, key(row)));
         }
         self.at_bottom = offset >= output.content_size.y - output.inner_rect.height() - 0.5;
-        DragTrace::update(ui.ctx(), |trace| {
-            trace.history_us += started.elapsed().as_micros() as u64
-        });
     }
 }

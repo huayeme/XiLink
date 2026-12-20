@@ -14,7 +14,7 @@ pub use crate::theme::{
 };
 pub use appearance::appearance_picker;
 pub use buttons::{switch, Button, ButtonResponse, ButtonVariant, IconButton, TOOL_SIZE};
-pub use data::{data_editor, data_header, DataEditor, DataHeader, DataView, DragTrace};
+pub use data::{data_editor, data_header, DataEditor, DataHeader, DataView};
 pub use fields::{
     barless_scroll_area, path_field, scroll_area, validation_message, vertical_scroll_area,
     TextField,

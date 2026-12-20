@@ -3,14 +3,13 @@ use std::cell::RefCell;
 use xilink_i18n::tr;
 
 #[test]
-fn drag_trace_measures_a_large_mixed_draft_without_retaining_the_text() {
+fn large_mixed_draft_preserves_text_and_accessibility_nodes() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let theme = ThemeConfig::default();
     let mut text = tr!(sample.line).repeat(9000);
     assert!(text.len() > 256 * 1024);
     let original = text.clone();
-    DragTrace::begin(&ctx);
     let id = egui::Id::unique("mixed");
     ctx.memory_mut(|m| m.request_focus(id));
     let mut out = ctx.run_ui(Default::default(), |ui| {
@@ -19,13 +18,8 @@ fn drag_trace_measures_a_large_mixed_draft_without_retaining_the_text() {
         data_editor(ui, &theme, area, id, &mut text, "");
     });
     out.textures_delta.clear();
-    let sample = DragTrace::take(&ctx).unwrap();
-    assert_eq!(sample.bytes, original.len());
-    assert!(sample.rows >= 9000 && sample.calls > 0);
-    assert!(sample.editor_us >= sample.layout_us);
     assert!(out.platform_output.accesskit_update.unwrap().nodes.len() >= 9000);
     assert_eq!(text, original);
-    assert!(DragTrace::take(&ctx).is_none());
 }
 
 #[test]

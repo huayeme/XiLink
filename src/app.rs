@@ -28,7 +28,6 @@ pub struct MyApp {
     persistence: Persistence,
     runtime_log: Option<RuntimeLog>,
     window: Window,
-    trace_frames: usize,
 }
 
 impl MyApp {
@@ -76,7 +75,6 @@ impl MyApp {
             inbox,
 
             window: Window::default(),
-            trace_frames: 0,
             runtime_log: None,
             repaint: config.subscribe(),
             config,
@@ -87,19 +85,7 @@ impl MyApp {
 
 impl eframe::App for MyApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        if self.trace_frames < 1800 {
-            controls::DragTrace::begin(ctx);
-        }
         controls::prepare_input(ctx, &input.events);
-    }
-
-    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
-        if let Some(trace) = controls::DragTrace::take(ctx) {
-            if self.trace_frames == 0 || trace.has_long_draft() {
-                trace.log(ctx, output);
-                self.trace_frames += 1;
-            }
-        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -107,7 +93,6 @@ impl eframe::App for MyApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        controls::DragTrace::previous_cpu(ctx, frame.info().cpu_usage);
         let current_time = ctx.input(|i| i.time);
         let wake = self.inbox.attach(|| ctx.clone().into());
         self.terminal.poll_ports(ctx, &self.notices);
