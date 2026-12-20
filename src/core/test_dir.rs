@@ -1,8 +1,20 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 pub(crate) struct TestDir(pub(crate) PathBuf);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FileState {
+    Directory,
+    File {
+        bytes: Vec<u8>,
+        modified: SystemTime,
+        readonly: bool,
+    },
+}
 
 #[derive(Default)]
 pub(crate) struct RecordedBytes {
@@ -23,6 +35,32 @@ impl TestDir {
                 Err(e) => panic!("Could not create test directory {path:?}: {e}"),
             }
         }
+    }
+
+    pub(crate) fn snapshot(&self) -> BTreeMap<PathBuf, FileState> {
+        fn visit(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, FileState>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let meta = entry.metadata().unwrap();
+                let state = if meta.is_dir() {
+                    visit(root, &path, entries);
+                    FileState::Directory
+                } else {
+                    assert!(meta.is_file(), "unexpected entry: {path:?}");
+                    FileState::File {
+                        bytes: fs::read(&path).unwrap(),
+                        modified: meta.modified().unwrap(),
+                        readonly: meta.permissions().readonly(),
+                    }
+                };
+                entries.insert(path.strip_prefix(root).unwrap().to_owned(), state);
+            }
+        }
+
+        let mut entries = BTreeMap::new();
+        visit(&self.0, &self.0, &mut entries);
+        entries
     }
 
     pub(crate) fn only_child(&self) -> PathBuf {

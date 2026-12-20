@@ -78,7 +78,7 @@ fn zero_rotation_limits_revert_to_safe_defaults_without_losing_other_settings() 
 }
 
 #[test]
-fn damaged_and_oversized_files_are_rejected_without_overwrite() {
+fn file_safety_damaged_and_oversized_files_are_rejected_without_overwrite() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
     for (bytes, message) in [
@@ -103,7 +103,7 @@ fn damaged_and_oversized_files_are_rejected_without_overwrite() {
 }
 
 #[test]
-fn lock_contention_is_retryable_but_stale_windows_cannot_overwrite_changes() {
+fn file_safety_lock_contention_is_retryable_but_stale_windows_cannot_overwrite_changes() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
     let (mut config, first) = ConfigFile::open_at(path.clone()).unwrap();
@@ -148,7 +148,7 @@ fn quoted_and_relative_capture_paths_resolve_from_program_directory() {
 }
 
 #[test]
-fn saving_keeps_unknown_fields_at_every_level() {
+fn file_safety_saving_keeps_unknown_fields_at_every_level() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
     let mut original = serde_json::to_value(AppConfig::default()).unwrap();
@@ -179,4 +179,110 @@ fn runtime_logging_defaults_to_off_in_existing_configurations() {
     old.as_object_mut().unwrap().remove("runtime_log_enabled");
     let config = AppConfig::from_saved_json(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert!(!config.runtime_log_enabled);
+}
+
+fn protected_directory() -> TestDir {
+    let root = TestDir::new();
+    fs::write(
+        root.0.join(CONFIG_FILE),
+        serde_json::to_vec(&AppConfig::default()).unwrap(),
+    )
+    .unwrap();
+    fs::write(root.0.join("xilink.json.lock"), b"existing lock content").unwrap();
+    fs::write(
+        root.0
+            .join(format!(".xilink-{}-0.pending", std::process::id())),
+        b"old pending",
+    )
+    .unwrap();
+    fs::write(root.0.join("notes.txt"), b"user notes").unwrap();
+    root
+}
+
+#[test]
+fn file_safety_successful_save_only_changes_the_config() {
+    let root = protected_directory();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    let mut before = root.snapshot();
+    before.remove(Path::new(CONFIG_FILE));
+    config.serial_preferences.show_timestamp = true;
+    file.save(&config).unwrap();
+    let saved = root.snapshot();
+    assert_eq!(ConfigFile::open_at(path).unwrap().0, config);
+    file.save(&config).unwrap();
+    assert_eq!(
+        root.snapshot(),
+        saved,
+        "the same settings should not be rewritten"
+    );
+    let mut after = saved;
+    after.remove(Path::new(CONFIG_FILE));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn file_safety_external_edits_and_moves_are_not_reverted() {
+    let root = protected_directory();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    config.runtime_log_enabled = true;
+    fs::write(&path, br#"{"other_program":true}"#).unwrap();
+    let edited = root.snapshot();
+    assert_eq!(file.save(&config).unwrap_err(), tr!(config.conflict));
+    assert_eq!(root.snapshot(), edited);
+
+    fs::rename(&path, root.0.join("moved.json")).unwrap();
+    let moved = root.snapshot();
+    assert_eq!(file.save(&config).unwrap_err(), tr!(config.conflict));
+    assert_eq!(root.snapshot(), moved);
+}
+
+#[test]
+fn file_safety_failed_saves_leave_all_files_intact() {
+    let root = protected_directory();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    config.appearance = Appearance::Dark;
+    let before = root.snapshot();
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .open(root.0.join("xilink.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(file
+        .save(&config)
+        .unwrap_err()
+        .starts_with(&tr!(config.busy, error = "")));
+    drop(lock);
+    assert_eq!(root.snapshot(), before);
+
+    let original = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
+    let protected = root.snapshot();
+    let result = file.save(&config);
+    let after = root.snapshot();
+    fs::set_permissions(&path, original).unwrap();
+    assert!(result
+        .unwrap_err()
+        .starts_with(&tr!(config.write_failed, error = "")));
+    assert_eq!(after, protected);
+
+    config.capture_preferences.directory = "x".repeat(MAX_CONFIG_BYTES as usize);
+    assert_eq!(file.save(&config).unwrap_err(), tr!(config.save_too_large));
+    assert_eq!(root.snapshot(), before);
+}
+
+#[test]
+fn file_safety_failed_atomic_replace_only_removes_its_own_temporary_file() {
+    let root = protected_directory();
+    let occupied = root.0.join("occupied");
+    fs::create_dir(&occupied).unwrap();
+    fs::write(occupied.join("keep.txt"), b"unrelated data").unwrap();
+    let before = root.snapshot();
+    assert!(write_atomic(&occupied, b"replacement", None).is_err());
+    assert_eq!(root.snapshot(), before);
 }

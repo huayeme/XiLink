@@ -307,7 +307,7 @@ fn readable_records_escape_control_bytes_and_keep_one_line_per_record() {
 }
 
 #[test]
-fn low_space_refuses_new_data_and_leaves_existing_segment_marked_partial() {
+fn file_safety_low_space_refuses_new_data_and_leaves_existing_segment_marked_partial() {
     let root = TestDir::new();
     let (tx, records) = flume::bounded(1);
     let time = Local::now();
@@ -471,7 +471,7 @@ fn log_only_records_both_directions_in_one_timestamped_file() {
 }
 
 #[test]
-fn log_only_finishing_never_overwrites_a_file_added_during_capture() {
+fn file_safety_log_only_finishing_never_overwrites_a_file_added_during_capture() {
     let dir = TestDir::new();
     let now = Instant::now();
     let time = Local::now();
@@ -492,7 +492,7 @@ fn log_only_finishing_never_overwrites_a_file_added_during_capture() {
 }
 
 #[test]
-fn existing_partial_is_never_reused_or_removed() {
+fn file_safety_existing_partial_is_never_reused_or_removed() {
     let dir = TestDir::new();
     let now = Instant::now();
     let time = Local::now();
@@ -508,4 +508,31 @@ fn existing_partial_is_never_reused_or_removed() {
         dir.log(&time.format("%Y%m%d_%H%M%S_%3f_1.log").to_string()),
         format!("{} RX next\n", timestamp(time))
     );
+}
+
+#[test]
+fn file_safety_segments_in_the_same_millisecond_preserve_every_existing_file() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let time = Local::now();
+    let stem = time.format("%Y%m%d_%H%M%S_%3f").to_string();
+    fs::write(dir.0.join(format!("{stem}.log")), b"finished").unwrap();
+    fs::write(dir.0.join(format!("{stem}_1.log.partial")), b"incomplete").unwrap();
+    fs::write(dir.0.join("notes.txt"), b"unrelated").unwrap();
+    let before = dir.snapshot();
+    let mut writer = dir.writer(now);
+    writer.limits.segment_bytes = format!("{} RX A\n", timestamp(time)).len() as u64;
+    for byte in b"ABC" {
+        writer
+            .write(&record(Rx, time, &[*byte]), now, &mut space)
+            .unwrap();
+    }
+    writer.finish_segment(true).unwrap();
+    let mut after = dir.snapshot();
+    for (suffix, text) in [(2, "A"), (3, "B"), (4, "C")] {
+        let name = format!("{stem}_{suffix}.log");
+        assert_eq!(dir.log(&name), format!("{} RX {text}\n", timestamp(time)));
+        after.remove(Path::new(&name));
+    }
+    assert_eq!(after, before);
 }

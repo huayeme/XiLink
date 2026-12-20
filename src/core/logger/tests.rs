@@ -4,7 +4,7 @@ use std::fs;
 use std::time::{Duration, SystemTime};
 
 #[test]
-fn runtime_logging_keeps_expired_application_logs() {
+fn file_safety_runtime_logging_keeps_expired_application_logs() {
     let dir = TestDir::new();
     let root = dir.0.clone();
     let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
@@ -39,7 +39,7 @@ fn runtime_logging_keeps_expired_application_logs() {
 }
 
 #[test]
-fn runtime_logging_writes_only_between_enable_and_disable() {
+fn file_safety_runtime_logging_writes_only_between_enable_and_disable() {
     let dir = TestDir::new();
     let root = dir.0.join("logs");
     let (mut log, subscriber) = RuntimeLog::new(move || {

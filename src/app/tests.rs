@@ -9,6 +9,7 @@ use std::fs;
 use xilink_i18n::tr;
 use xilink_ui::Appearance;
 
+mod file_safety;
 mod workflows;
 
 fn close_settings() -> String {

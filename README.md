@@ -74,6 +74,8 @@ cargo test --locked --workspace
 cargo test --locked --workspace --release
 ```
 
+可用 `cargo test --locked --bin XiLink file_safety` 单独运行文件保护测试。测试会对比操作前后的目录结构、文件内容、修改时间和只读属性，检查是否出现未预期的新增、删除或改写。
+
 自动化测试使用模拟串口和独立的临时目录。串口热插拔、持续收发和多显示器缩放需在 Windows 实机验证。
 
 ## 许可证
