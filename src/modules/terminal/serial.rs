@@ -7,11 +7,22 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 
-const SEND_QUEUE_CAPACITY: usize = 100;
+#[cfg(windows)]
+use crate::core::signal::Signal;
+#[cfg(windows)]
+mod windows;
+#[cfg(all(windows, not(test)))]
+pub(super) use windows::open_device;
+#[cfg(unix)]
+mod unix;
+#[cfg(all(unix, not(test)))]
+pub(super) use unix::open_device;
+#[cfg(unix)]
+use unix::Signal;
+
 pub(super) const DISPLAY_QUEUE_PACKETS: usize = 5000;
 const DISPLAY_QUEUE_BYTES: usize = 256 * 1024;
 const DISPLAY_BATCH_DELAY: Duration = Duration::from_millis(12);
@@ -22,13 +33,6 @@ mod tests;
 
 #[cfg(test)]
 pub(super) use tests::open_device;
-
-#[cfg(not(test))]
-pub(super) fn open_device(
-    builder: serialport::SerialPortBuilder,
-) -> serialport::Result<impl SerialIo> {
-    builder.open()
-}
 
 #[derive(Clone, Default)]
 pub(super) struct SendProgress(Arc<AtomicUsize>);
@@ -183,6 +187,40 @@ pub(super) struct PortSettings {
     pub(super) stop_bits: serialport::StopBits,
 }
 
+impl PortSettings {
+    fn timeout(&self) -> Duration {
+        Duration::from_millis((12_000u64.div_ceil(u64::from(self.baud_rate)) + 20).clamp(50, 250))
+    }
+
+    #[cfg(any(test, unix))]
+    fn builder(&self) -> serialport::SerialPortBuilder {
+        serialport::new(&self.name, self.baud_rate)
+            .data_bits(self.data_bits)
+            .parity(self.parity)
+            .stop_bits(self.stop_bits)
+            .timeout(self.timeout())
+    }
+}
+
+struct Control {
+    closing: AtomicBool,
+    signal: Signal,
+}
+
+impl Control {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            closing: AtomicBool::new(false),
+            signal: Signal::new(false)?,
+        })
+    }
+
+    fn close(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.signal.notify();
+    }
+}
+
 enum Recording {
     Disabled,
     Pending(CaptureReport),
@@ -193,10 +231,10 @@ enum Recording {
 struct SerialWorker {
     port: String,
     capture: Recording,
-    close_requested: Arc<AtomicBool>,
+    control: Arc<Control>,
     requests: Sender<SendRequest>,
     events: EventReceiver,
-    thread: Option<JoinHandle<()>>,
+    completion: Receiver<()>,
 }
 
 impl SerialWorker {
@@ -204,45 +242,43 @@ impl SerialWorker {
         settings: PortSettings,
         preferences: &CapturePreferences,
         wake: Wake,
-        open: impl FnOnce(serialport::SerialPortBuilder) -> serialport::Result<P> + Send + 'static,
+        open: impl FnOnce(&PortSettings) -> serialport::Result<P> + Send + 'static,
     ) -> io::Result<Self> {
-        let timeout_ms = (12_000u64.div_ceil(u64::from(settings.baud_rate)) + 20).clamp(50, 250);
         let write_chunk = (settings.baud_rate / 500).clamp(1, 512) as usize;
-        let builder = serialport::new(&settings.name, settings.baud_rate)
-            .data_bits(settings.data_bits)
-            .parity(settings.parity)
-            .stop_bits(settings.stop_bits)
-            .timeout(Duration::from_millis(timeout_ms));
-        let (requests, worker_requests) = flume::bounded(SEND_QUEUE_CAPACITY);
+        let (requests, worker_requests) = flume::bounded(1);
         let (worker_events, events) = event_channel(wake.clone());
-        let close_requested = Arc::new(AtomicBool::new(false));
-        let worker_close = Arc::clone(&close_requested);
+        let control = Arc::new(Control::new()?);
+        let worker_control = Arc::clone(&control);
+        let (done, completion) = flume::bounded::<()>(0);
+        let finished = wake.clone();
         let capture = CapturePlan::new(preferences, wake);
         let status = capture.as_ref().map_or(Recording::Disabled, |plan| {
             Recording::Pending(plan.report())
         });
         let port = settings.name.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name(concat!(env!("CARGO_PKG_NAME"), "-serial").to_owned())
             .spawn(move || {
                 serve_port(
-                    open(builder),
+                    open(&settings),
                     settings.name,
                     worker_requests,
                     worker_events,
                     capture,
-                    &worker_close,
+                    &worker_control,
                     write_chunk,
                 );
+                drop(done);
+                finished.now();
             })?;
 
         Ok(Self {
             port,
             capture: status,
-            close_requested,
+            control,
             requests,
             events,
-            thread: Some(thread),
+            completion,
         })
     }
 
@@ -269,11 +305,17 @@ impl SerialWorker {
     }
 
     fn request_close(&self) {
-        self.close_requested.store(true, Ordering::Relaxed);
+        self.control.close();
     }
 
     fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+        self.completion.is_disconnected()
+    }
+}
+
+impl Drop for SerialWorker {
+    fn drop(&mut self) {
+        self.control.close();
     }
 }
 
@@ -303,7 +345,7 @@ impl Connection {
         settings: PortSettings,
         preferences: &CapturePreferences,
         wake: Wake,
-        open: impl FnOnce(serialport::SerialPortBuilder) -> serialport::Result<P> + Send + 'static,
+        open: impl FnOnce(&PortSettings) -> serialport::Result<P> + Send + 'static,
     ) -> io::Result<()> {
         if self.state != ConnectionState::Closed {
             return Err(io::Error::other(tr!(serial.in_use)));
@@ -358,7 +400,10 @@ impl Connection {
             accepted: progress.0.clone(),
         };
         match worker.requests.try_send(request) {
-            Ok(()) => Ok(progress),
+            Ok(()) => {
+                worker.control.signal.notify();
+                Ok(progress)
+            }
             Err(flume::TrySendError::Full(_)) => Err(tr!(serial.queue_full)),
             Err(flume::TrySendError::Disconnected(_)) => Err(tr!(serial.disconnected)),
         }
@@ -416,17 +461,14 @@ impl Connection {
             worker.request_close();
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self
-            .current
-            .iter()
-            .chain(&self.finishing)
-            .any(|w| !w.finished())
-        {
-            if Instant::now() >= deadline {
+        for worker in self.current.iter().chain(&self.finishing) {
+            if matches!(
+                worker.completion.recv_deadline(deadline),
+                Err(flume::RecvTimeoutError::Timeout)
+            ) {
                 tracing::warn!("{}", tr!(serial.shutdown_timeout));
                 break;
             }
-            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -434,18 +476,7 @@ impl Connection {
 pub(super) trait SerialIo: Read + Write {
     fn input_ready(&self) -> io::Result<usize>;
     fn output_queued(&self) -> io::Result<u32>;
-}
-
-impl SerialIo for Box<dyn serialport::SerialPort> {
-    fn input_ready(&self) -> io::Result<usize> {
-        self.bytes_to_read()
-            .map(|bytes| bytes as usize)
-            .map_err(Into::into)
-    }
-
-    fn output_queued(&self) -> io::Result<u32> {
-        self.bytes_to_write().map_err(Into::into)
-    }
+    fn wait(&self, signal: &Signal, deadline: Option<Instant>) -> io::Result<()>;
 }
 
 struct PendingWrite {
@@ -516,13 +547,10 @@ fn communicate(
     requests: &Receiver<SendRequest>,
     events: &EventSender,
     capture: &mut Option<CaptureSession>,
-    close_requested: &AtomicBool,
+    control: &Control,
     write_chunk: usize,
     output_stall_timeout: Duration,
 ) -> Option<String> {
-    const POLL_INTERVAL: Duration = Duration::from_millis(2);
-    const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(6);
-    const IDLE_AFTER: Duration = Duration::from_millis(500);
     const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
     let output_window = (write_chunk * 2) as u32;
@@ -531,7 +559,6 @@ fn communicate(
     let mut awaiting_drain: Option<Instant> = None;
     let mut closing = None;
     let mut closing_rx = 0;
-    let mut last_io = Instant::now();
     static NEXT_TRANSFER: AtomicU64 = AtomicU64::new(0);
     let mut transfer = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
     loop {
@@ -539,7 +566,7 @@ fn communicate(
             capture.flush_due();
         }
         if closing.is_none()
-            && (close_requested.load(Ordering::Relaxed) || requests.is_disconnected())
+            && (control.closing.load(Ordering::Acquire) || requests.is_disconnected())
         {
             pending = None;
             closing = Some(Instant::now());
@@ -557,9 +584,17 @@ fn communicate(
                 return Some(tr!(serial.read_failed, error = error));
             }
         };
-        if read != 0 {
-            last_io = Instant::now();
-        }
+        let mut wait = |port: &dyn SerialIo, deadline| {
+            if read == 0 {
+                if let Some(capture) = capture.as_mut() {
+                    capture.flush_batch();
+                }
+                if let Err(error) = port.wait(&control.signal, deadline) {
+                    return Some(tr!(serial.wait_failed, error = error));
+                }
+            }
+            None
+        };
 
         if let Some(closing) = closing {
             closing_rx = closing_rx.saturating_sub(read);
@@ -586,8 +621,8 @@ fn communicate(
                     return Some(tr!(serial.close_output_failed, error = error));
                 }
             }
-            if read == 0 {
-                std::thread::sleep(POLL_INTERVAL);
+            if let Some(error) = wait(port, Some(closing + CLOSE_DRAIN_TIMEOUT)) {
+                return Some(error);
             }
             continue;
         }
@@ -604,8 +639,8 @@ fn communicate(
                     return Some(tr!(serial.drain_timeout, queued = queued));
                 }
                 Ok(_) => {
-                    if read == 0 {
-                        std::thread::sleep(POLL_INTERVAL);
+                    if let Some(error) = wait(port, Some(accepted_at + output_stall_timeout)) {
+                        return Some(error);
                     }
                     continue;
                 }
@@ -644,7 +679,6 @@ fn communicate(
                         write.offset += count;
                         write.accepted.store(write.offset, Ordering::Relaxed);
                         write.progress = Instant::now();
-                        last_io = write.progress;
                         let finished = write.offset == write.bytes.len();
                         if !record_transfer(
                             events,
@@ -662,7 +696,12 @@ fn communicate(
                         }
                         continue;
                     }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error)
+                        if error.kind() == io::ErrorKind::Interrupted
+                            && write.progress.elapsed() < output_stall_timeout =>
+                    {
+                        continue
+                    }
                     Err(error) => return Some(tr!(serial.write_failed, error = error)),
                 }
             }
@@ -670,16 +709,11 @@ fn communicate(
                 return Some(tr!(serial.stalled).to_owned());
             }
         }
-        if read == 0 {
-            let idle = pending.is_none()
-                && awaiting_drain.is_none()
-                && last_io.elapsed() >= IDLE_AFTER
-                && capture.is_none();
-            std::thread::sleep(if idle {
-                IDLE_POLL_INTERVAL
-            } else {
-                POLL_INTERVAL
-            });
+        let deadline = pending
+            .as_ref()
+            .map(|write| write.progress + output_stall_timeout);
+        if let Some(error) = wait(port, deadline) {
+            return Some(error);
         }
     }
 }
@@ -690,7 +724,7 @@ fn serve_port(
     requests: Receiver<SendRequest>,
     events: EventSender,
     capture_config: Option<CapturePlan>,
-    close_requested: &AtomicBool,
+    control: &Control,
     write_chunk: usize,
 ) {
     let mut capture = None;
@@ -705,7 +739,7 @@ fn serve_port(
                     &requests,
                     &events,
                     &mut capture,
-                    close_requested,
+                    control,
                     write_chunk,
                     OUTPUT_STALL_TIMEOUT,
                 )

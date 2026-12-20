@@ -102,6 +102,7 @@
     "opened": "串口 {port} 已打开",
     "shutdown_timeout": "等待串口关闭或自动保存排空超时",
     "close_input_failed": "关闭串口时无法查询接收队列: {error}",
+    "wait_failed": "等待串口事件失败：{error}",
     "read_failed": "读取错误: {error}",
     "close_timeout": "串口关闭超时，待接收 {closing_rx} 字节，待发送 {queued} 字节",
     "close_output_failed": "关闭串口时无法确认输出队列: {error}",

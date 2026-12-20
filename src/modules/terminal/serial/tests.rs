@@ -9,23 +9,36 @@ use std::fs;
 use std::io::{Cursor, ErrorKind};
 use xilink_i18n::tr;
 
+impl Default for Control {
+    fn default() -> Self {
+        Self::new().unwrap()
+    }
+}
+
+impl Control {
+    fn closed() -> Self {
+        let control = Self::default();
+        control.close();
+        control
+    }
+}
+
 #[derive(Default)]
 struct Port {
     rx: Cursor<Vec<u8>>,
     tx: Vec<u8>,
     reads: VecDeque<ErrorKind>,
     writes: VecDeque<io::Result<usize>>,
-    queued: Cell<VecDeque<u32>>,
-    stop: Arc<AtomicBool>,
+    queued: std::cell::RefCell<VecDeque<u32>>,
+    stop: Arc<Control>,
     stop_after: Option<usize>,
     polls: Cell<usize>,
+    probes: Option<Sender<()>>,
 }
 
 // Button-driven tests must never open an OS device, even if validation regresses.
-pub(crate) fn open_device(
-    builder: serialport::SerialPortBuilder,
-) -> serialport::Result<impl SerialIo> {
-    if builder != serialport::new("mock", 115200).timeout(Duration::from_millis(50)) {
+pub(crate) fn open_device(settings: &PortSettings) -> serialport::Result<impl SerialIo> {
+    if settings.builder() != serialport::new("mock", 115200).timeout(Duration::from_millis(50)) {
         return Err(serialport::Error::new(
             serialport::ErrorKind::NoDevice,
             "unknown mock port",
@@ -52,7 +65,7 @@ impl Write for Port {
         assert!(count <= bytes.len());
         self.tx.extend_from_slice(&bytes[..count]);
         if self.stop_after == Some(self.tx.len()) {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.close();
         }
         Ok(count)
     }
@@ -63,17 +76,24 @@ impl Write for Port {
 }
 
 impl SerialIo for Port {
+    fn wait(&self, signal: &Signal, deadline: Option<Instant>) -> io::Result<()> {
+        if self.rx.position() < self.rx.get_ref().len() as u64 || !self.queued.borrow().is_empty() {
+            return Ok(());
+        }
+        signal.wait_command(deadline)
+    }
+
     fn input_ready(&self) -> io::Result<usize> {
+        if let Some(tx) = &self.probes {
+            let _ = tx.send(());
+        }
         self.polls.set(self.polls.get() + 1);
         assert!(self.polls.get() < 4096, "worker stopped making progress");
         Ok(self.rx.get_ref().len() - self.rx.position() as usize)
     }
 
     fn output_queued(&self) -> io::Result<u32> {
-        let mut queue = self.queued.take();
-        let size = queue.pop_front().unwrap_or(0);
-        self.queued.set(queue);
-        Ok(size)
+        Ok(self.queued.borrow_mut().pop_front().unwrap_or(0))
     }
 }
 
@@ -91,7 +111,7 @@ impl Terminal {
         let (tx, rx) = flume::bounded(1);
         let bytes = input.to_vec();
         self.open_port(app, egui::Context::default(), capture, move |builder| {
-            tx.send(builder).unwrap();
+            tx.send(builder.builder()).unwrap();
             Ok(Port {
                 rx: Cursor::new(bytes),
                 ..Default::default()
@@ -198,7 +218,7 @@ fn interrupted_send_reports_exact_progress_and_preserves_the_new_draft() {
         requests,
         events,
         None,
-        &AtomicBool::new(false),
+        &Control::default(),
         3,
     );
     terminal.handle_background_events(&app);
@@ -233,7 +253,7 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
         })
         .unwrap();
         let mut port = Port {
-            queued: Cell::new(queued.into()),
+            queued: std::cell::RefCell::new(queued.into()),
             ..Default::default()
         };
         if zero {
@@ -244,7 +264,7 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
             &requests,
             &events,
             &mut None,
-            &AtomicBool::new(false),
+            &Control::default(),
             4,
             Duration::ZERO,
         );
@@ -287,7 +307,7 @@ fn open_and_read_failures_end_the_session_with_an_error() {
             requests,
             events,
             None,
-            &AtomicBool::new(false),
+            &Control::default(),
             4,
         );
         let (events, connected) = receiver.take();
@@ -320,7 +340,7 @@ fn close_drains_pending_input_even_if_the_display_is_overloaded() {
         requests,
         events,
         Some(plan),
-        &AtomicBool::new(true),
+        &Control::closed(),
         64,
     );
     assert_eq!(report.result(), Some(&Ok(())));
@@ -359,7 +379,7 @@ fn capture_failure_is_reported_once_and_does_not_stop_serial_input() {
         requests,
         events,
         Some(plan),
-        &AtomicBool::new(true),
+        &Control::closed(),
         64,
     );
     let message = report.result().unwrap().as_ref().unwrap_err();
@@ -382,7 +402,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
     }
     let (events, receiver) = event_channel(Wake::default());
     let mut port = Port {
-        queued: Cell::new([0, 2, 1, 0, 0, 1, 0].into()),
+        queued: std::cell::RefCell::new([0, 2, 1, 0, 0, 1, 0].into()),
         stop_after: Some(4),
         ..Default::default()
     };
@@ -550,19 +570,17 @@ fn previous_capture_failure_after_reconnect_is_announced_once() {
     let previous = terminal.connection.mock_recording();
     let (release, finish) = flume::bounded(1);
     let worker = terminal.connection.current.as_mut().unwrap();
-    worker.thread = Some(std::thread::spawn(move || {
+    let (done, completion) = flume::bounded(0);
+    worker.completion = completion;
+    let worker_thread = std::thread::spawn(move || {
         finish.recv().unwrap();
         previous("final write failed");
-    }));
+        drop(done);
+    });
     let root = TestDir::new();
     terminal.open_live_mock(&app, &capture_to(&root), b"new");
     release.send(()).unwrap();
-    terminal.connection.finishing[0]
-        .thread
-        .take()
-        .unwrap()
-        .join()
-        .unwrap();
+    worker_thread.join().unwrap();
     for _ in 0..2 {
         terminal.handle_background_events(&app);
     }
@@ -595,10 +613,10 @@ impl Connection {
             current: Some(SerialWorker {
                 port: "mock".into(),
                 capture: Recording::Disabled,
-                close_requested: Arc::default(),
+                control: Arc::default(),
                 requests: requests.unwrap_or_else(|| flume::bounded(1).0),
                 events,
-                thread: None,
+                completion: flume::bounded(0).1,
             }),
             finishing: Vec::new(),
         }
@@ -618,8 +636,9 @@ impl Connection {
         self.current
             .as_ref()
             .unwrap()
-            .close_requested
-            .load(Ordering::Relaxed)
+            .control
+            .closing
+            .load(Ordering::Acquire)
     }
 
     pub(in crate::modules::terminal) fn has_worker(&self) -> bool {
@@ -678,4 +697,46 @@ fn display_batches_share_one_wake_but_control_events_wake_immediately() {
     drop(events);
     assert_eq!(rx.try_recv().unwrap(), Duration::ZERO);
     assert!(!receiver.take().1);
+}
+
+#[test]
+fn event_only_idle_port_sleeps_until_send_and_close() {
+    let (probes, observed) = flume::unbounded();
+    let (wake, notified) = flume::unbounded();
+    let mut connection = Connection::default();
+    let settings = PortSettings {
+        name: "mock".into(),
+        baud_rate: 115200,
+        data_bits: serialport::DataBits::Eight,
+        parity: serialport::Parity::None,
+        stop_bits: serialport::StopBits::One,
+    };
+    connection
+        .open(
+            settings,
+            &Default::default(),
+            Wake::new(move |_| {
+                let _ = wake.send(());
+            }),
+            move |_| {
+                Ok(Port {
+                    probes: Some(probes),
+                    ..Default::default()
+                })
+            },
+        )
+        .unwrap();
+    let (app, _notices) = crate::core::events::record_notices();
+    let timeout = Duration::from_secs(2);
+    notified.recv_timeout(timeout).unwrap();
+    connection.poll(&app, |_, _| {});
+    observed.recv_timeout(timeout).unwrap();
+    let idle = observed.recv_timeout(Duration::from_millis(60));
+    let progress = connection.send(b"event".to_vec()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    connection.shutdown();
+    connection.poll(&app, |_, _| {});
+    assert_eq!(connection.state(), ConnectionState::Closed);
+    assert_eq!(progress.accepted(), 5);
+    assert_eq!(idle, Err(flume::RecvTimeoutError::Timeout));
 }

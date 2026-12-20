@@ -43,11 +43,11 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 03　页面停着不动，警告一直不更新 · 修复
 
-外部文件变化不会产生输入事件。编辑预检延迟 250 毫秒，自动保存页可见时，检查完成约 2 秒后复查。刷新期间保留原提示。把默认目录位置的文件移走再放回，确认警告自行消失、再次出现，期间不按键也不切页。[`visible_default_directory_warning`](../src/app/tests/workflows.rs)
+编辑预检延迟 250 毫秒。自动保存页可见时，Windows 通知上级目录发生变化后重新校验。离开页面或更换路径时停止监听。把默认目录位置的文件移走再放回，确认警告自行消失、再次出现，期间不按键也不切页。[`visible_default_directory_warning`](../src/app/tests/workflows.rs)
 
 ### 04　提示“检查保存目录超时”后，旧结果迟到 · 修复
 
-系统调用可能在界面超时后才返回。检查限时 2 秒，处理回复时再次核对期限。旧调用还在阻塞时，定时刷新不叠加检查。主动重选可发起新请求。复查时让超时任务迟到并返回成功，原配置应保持不变，再重选应能成功。[`pending_validation_never`](../src/modules/settings/directory.rs)
+系统调用可能在界面超时后才返回。检查限时 2 秒，处理回复时再次核对期限。超时后保留错误提示。主动重选可发起新请求。复查时让超时任务迟到并返回成功，原配置应保持不变，再重选应能成功。[`pending_validation_never`](../src/modules/settings/directory.rs)
 
 ### 05　浏览窗口的旧选择盖掉了新输入 · 修复
 
@@ -67,7 +67,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ## 状态与配置
 
-[配置唯一写入者](../src/core/config/store.rs) · [保存与重试](../src/core/config/save.rs) · [退出顺序](../src/app.rs)
+[配置唯一写入者](../src/core/config/store.rs) · [配置保存](../src/core/config/save.rs) · [退出顺序](../src/app.rs)
 
 ### 09　主界面和收发偏好互相覆盖 · 取舍
 
@@ -87,7 +87,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 13　重启后配置正确，却不能证明运行中保存成功 · 防回归
 
-退出时补写会掩盖运行期间的故障。正常写盘在最后一次修改后等待 500 毫秒，失败后等待 5 秒再试。先在窗口仍打开时读取临时配置，再关闭、重启复查。[`main_edits_reach_the_dialog`](../src/app/tests/workflows.rs) · [`edits_debounce`](../src/core/config/save/tests.rs)
+退出时补写会掩盖运行期间的故障。最后一次修改后等待 500 毫秒再写盘。保存失败时保留错误提示，下一次修改或退出时再保存。先在窗口仍打开时读取临时配置，再关闭、重启复查。[`main_edits_reach_the_dialog`](../src/app/tests/workflows.rs) · [`edits_debounce`](../src/core/config/save/tests.rs)
 
 ### 14　退出时旧写入盖过最后一次修改 · 防回归
 
@@ -95,7 +95,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 15　配置损坏、文件锁冲突与外部修改 · 取舍
 
-短暂占锁可以重试。加载失败时只允许本次会话修改，保留原文件。另一个窗口已经改过文件时，写入前比较磁盘内容与原始快照，拒绝覆盖新内容。用独立临时目录分别测试损坏文件、占锁和双窗口写入。[`load_error_allows`](../src/app/tests.rs) · [`lock_contention`](../src/core/config/tests.rs)
+占锁失败后，释放锁并再次修改配置，验证保存成功。加载失败时只允许本次会话修改，保留原文件。另一个窗口已经改过文件时，写入前比较磁盘内容与原始快照，拒绝覆盖新内容。用独立临时目录分别测试损坏文件、占锁和双窗口写入。[`load_error_allows`](../src/app/tests.rs) · [`lock_contention`](../src/core/config/tests.rs)
 
 ## 通知与状态栏
 
@@ -119,7 +119,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 20　快速重连后，上次保存失败漏报、重复报或算到新连接 · 修复
 
-串口关闭时，旧文件可能还在写。每次连接持有自己的 `CaptureReport`，每个任务只发布一次最终结果。连接模块在同一轮界面更新里读取一次，已报告的结果不重播。旧任务收尾失败时标明此前串口，新连接的状态保持独立。分别让失败发生在重连前、重连后和轮询刚结束即将重连时。[`previous_capture_failure`](../src/modules/terminal/serial/tests.rs) · [`a_failure_seen_between`](../src/modules/terminal/serial/tests.rs) · [`a_delivered_failure`](../src/modules/terminal/serial/tests.rs)
+串口关闭时，旧文件可能还在写。每次连接持有自己的 `CaptureReport`，每个任务只发布一次最终结果。连接模块在同一轮界面更新里读取一次，已报告的结果不重播。旧任务收尾失败时标明此前串口，新连接的状态保持独立。分别让失败发生在重连前、重连后和处理完事件即将重连时。[`previous_capture_failure`](../src/modules/terminal/serial/tests.rs) · [`a_failure_seen_between`](../src/modules/terminal/serial/tests.rs) · [`a_delivered_failure`](../src/modules/terminal/serial/tests.rs)
 
 ## 串口与发送
 
@@ -131,7 +131,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 22　发送按钮点过了，设备究竟收到没有 · 取舍
 
-请求入队、驱动接受字节、输出排空、设备应答是四件事。统计按驱动接受的字节计算，排空前阻止重复发送，设备执行结果依协议应答判断。模拟部分写入、写入零字节和输出一直未排空，检查没有提前确认成功。[`blocked_zero_and_undrained`](../src/modules/terminal/serial/tests.rs) · [`separate_sends_are_confirmed`](../src/modules/terminal/serial/tests.rs)
+Windows 串口线程等待收发事件、发送请求或关闭通知。请求入队、驱动接受字节、输出排空、设备应答是四件事。统计按驱动接受的字节计算，排空前阻止重复发送，设备执行结果依协议应答判断。模拟部分写入、写入零字节和输出一直未排空，检查没有提前确认成功。[`event_only_idle_port`](../src/modules/terminal/serial/tests.rs) · [`blocked_zero_and_undrained`](../src/modules/terminal/serial/tests.rs) · [`separate_sends_are_confirmed`](../src/modules/terminal/serial/tests.rs)
 
 ### 23　断线时旧草稿覆盖了正在输入的新指令 · 防回归
 

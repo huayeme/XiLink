@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
-const SAVE_RETRY_DELAY: Duration = Duration::from_secs(5);
 const EXIT_SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 const INTERRUPTED: &str = tr!(config.worker_lost);
 
@@ -76,7 +75,6 @@ pub(crate) enum ExitSaveError {
 struct ConfigSaver {
     changed_at: Option<Instant>,
     in_flight: Option<flume::Receiver<SaveResult>>,
-    retry_at: Option<Instant>,
     failure: Option<String>,
 }
 
@@ -96,7 +94,7 @@ impl ConfigSaver {
         current: &AppConfig,
     ) -> Option<String> {
         let now = Instant::now();
-        let notice = self.poll().and_then(|result| self.completed(now, result));
+        let notice = self.poll().and_then(|result| self.completed(result));
         let Some(deadline) = self.next_attempt() else {
             return notice;
         };
@@ -107,8 +105,8 @@ impl ConfigSaver {
         }
 
         if let Err(message) = self.start(wake.clone(), write_snapshot(file, current)) {
-            wake.after(SAVE_RETRY_DELAY);
-            return self.completed(now, Err(message));
+            self.changed_at = None;
+            return self.completed(Err(message));
         }
         notice
     }
@@ -117,8 +115,7 @@ impl ConfigSaver {
         if self.in_flight.is_some() {
             return None;
         }
-        let deadline = self.changed_at? + SAVE_DEBOUNCE;
-        Some(deadline.max(self.retry_at.unwrap_or(deadline)))
+        Some(self.changed_at? + SAVE_DEBOUNCE)
     }
 
     fn start(
@@ -141,16 +138,13 @@ impl ConfigSaver {
         Some(result)
     }
 
-    fn completed(&mut self, now: Instant, result: SaveResult) -> Option<String> {
+    fn completed(&mut self, result: SaveResult) -> Option<String> {
         match result {
             Ok(()) => {
-                self.retry_at = None;
                 self.failure = None;
                 None
             }
             Err(message) => {
-                self.changed_at.get_or_insert(now);
-                self.retry_at = Some(now + SAVE_RETRY_DELAY);
                 let already_reported = self.failure.replace(message.clone()).is_some();
                 (!already_reported).then_some(message)
             }
@@ -174,7 +168,9 @@ impl ConfigSaver {
             .in_flight
             .map(|rx| wait_for_save(rx, deadline))
             .transpose()?;
-        if self.changed_at.is_none() && previous_result.is_none_or(|result| result.is_ok()) {
+        if self.changed_at.is_none()
+            && previous_result.map_or(self.failure.is_none(), |result| result.is_ok())
+        {
             return Ok(());
         }
         if Instant::now() >= deadline {

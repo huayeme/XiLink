@@ -51,7 +51,7 @@ fn modbus_request_is_complete_before_the_reply() {
     writer
         .write(&record(Rx, time, b"OK"), now, &mut space)
         .unwrap();
-    writer.maintain(now + CHECK_INTERVAL, &mut space).unwrap();
+    writer.maintain(now + CHECK_INTERVAL).unwrap();
     let expected = format!(
         "{} TX \\x01\\x03\\x00\\x00\\x00\\n\\xC5\\xCD\n{} RX OK\n",
         timestamp(time),
@@ -155,7 +155,7 @@ fn an_incomplete_read_is_flushed_before_a_send_and_after_idle() {
     ] {
         writer.write(&rec, now, &mut space).unwrap();
     }
-    writer.maintain(now + CHECK_INTERVAL, &mut space).unwrap();
+    writer.maintain(now + CHECK_INTERVAL).unwrap();
     let t = timestamp(time);
     let expected = format!("{t} RX A\\xC2\n{t} TX B\n{t} RX \\xA2\\xCD\n");
     assert_eq!(dir.log(&format!("{}.partial", log_name(time))), expected);
@@ -212,9 +212,7 @@ fn time_rotation_does_not_create_a_new_log_for_an_old_byte() {
     writer
         .write(&record(Rx, time, b"A\xCD"), now, &mut space)
         .unwrap();
-    writer
-        .maintain(now + writer.limits.segment_age, &mut space)
-        .unwrap();
+    writer.maintain(now + writer.limits.segment_age).unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(dir.only_child(), dir.0.join(log_name(time)));
     assert_eq!(
@@ -535,4 +533,20 @@ fn file_safety_segments_in_the_same_millisecond_preserve_every_existing_file() {
         after.remove(Path::new(&name));
     }
     assert_eq!(after, before);
+}
+
+#[test]
+fn event_only_flushing_an_idle_log_does_not_probe_free_space() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let mut writer = dir.writer(now);
+    writer
+        .write(&record(Rx, Local::now(), b"X"), now, &mut space)
+        .unwrap();
+    assert_eq!(writer.deadline(), Some(now + CHECK_INTERVAL));
+    let checked = writer.checked;
+    writer.maintain(now + CHECK_INTERVAL).unwrap();
+    assert_eq!(writer.checked, checked);
+    assert_eq!(writer.deadline(), Some(now + writer.limits.segment_age));
+    writer.finish_segment(true).unwrap();
 }

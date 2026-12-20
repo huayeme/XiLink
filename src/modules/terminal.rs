@@ -212,7 +212,7 @@ impl Terminal {
         app_tx: &Notices,
         ctx: egui::Context,
         capture: &CapturePreferences,
-        open: impl FnOnce(serialport::SerialPortBuilder) -> serialport::Result<P> + Send + 'static,
+        open: impl FnOnce(&PortSettings) -> serialport::Result<P> + Send + 'static,
     ) {
         let settings = match self.port_settings() {
             Ok(settings) => settings,

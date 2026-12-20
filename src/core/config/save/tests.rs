@@ -1,34 +1,25 @@
 use super::*;
 
 #[test]
-fn edits_debounce_and_failures_back_off_until_a_success() {
+fn edits_debounce_and_preserve_new_changes_during_a_failed_write() {
     let mut saver = ConfigSaver::default();
     let now = Instant::now();
     assert!(saver.next_attempt().is_none());
     saver.mark_dirty(now);
     let latest = now + Duration::from_millis(400);
     saver.mark_dirty(latest);
-    assert_eq!(
-        saver.next_attempt(),
-        Some(latest + Duration::from_millis(500))
-    );
-    let failed = latest + SAVE_DEBOUNCE;
-    assert_eq!(
-        saver.completed(failed, Err("busy".into())).as_deref(),
-        Some("busy")
-    );
-    saver.mark_dirty(failed);
-    assert_eq!(saver.next_attempt(), Some(failed + Duration::from_secs(5)));
-    assert!(saver
-        .completed(failed + SAVE_RETRY_DELAY, Err("locked".into()))
-        .is_none());
+    assert_eq!(saver.next_attempt(), Some(latest + SAVE_DEBOUNCE));
+    saver.start(Wake::default(), || Err("busy".into())).unwrap();
+    saver.mark_dirty(latest);
+    let result = saver.in_flight.take().unwrap().recv().unwrap();
+    assert_eq!(saver.completed(result).as_deref(), Some("busy"));
+    assert_eq!(saver.next_attempt(), Some(latest + SAVE_DEBOUNCE));
+    assert!(saver.completed(Err("locked".into())).is_none());
     assert_eq!(saver.failure(), Some("locked"));
-    saver.completed(failed + SAVE_RETRY_DELAY * 2, Ok(()));
+    saver.completed(Ok(()));
     assert!(saver.failure().is_none());
     assert_eq!(
-        saver
-            .completed(failed + SAVE_RETRY_DELAY * 3, Err("again".into()))
-            .as_deref(),
+        saver.completed(Err("again".into())).as_deref(),
         Some("again")
     );
 }
@@ -117,4 +108,27 @@ fn shutdown_saves_the_last_edit_even_when_the_view_already_observed_it() {
     assert!(reloaded.serial_preferences.show_timestamp);
     assert!(reloaded.serial_preferences.append_crlf);
     assert_eq!(&reloaded, store.get());
+}
+
+#[test]
+fn event_only_save_failure_waits_for_a_new_edit_or_exit() {
+    let mut saver = ConfigSaver::default();
+    let now = Instant::now();
+    assert_eq!(
+        saver.completed(Err("locked".into())).as_deref(),
+        Some("locked")
+    );
+    assert!(saver.next_attempt().is_none());
+    saver.mark_dirty(now);
+    assert_eq!(saver.next_attempt(), Some(now + SAVE_DEBOUNCE));
+}
+
+#[test]
+fn exit_saves_a_failure_already_reported_to_the_view() {
+    let mut saver = ConfigSaver::default();
+    saver.completed(Err("busy".into()));
+    assert_eq!(
+        saver.finish(|| Err("exit".into())),
+        Err(ExitSaveError::WriteFailed("exit".into()))
+    );
 }

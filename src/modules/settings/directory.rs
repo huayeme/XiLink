@@ -6,7 +6,8 @@ use xilink_i18n::tr;
 
 const CHECK_DELAY: Duration = Duration::from_millis(250);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+mod watch;
 const TIMED_OUT: &str = tr!(directory.timeout);
 type Check = Result<CheckedDirectory, &'static str>;
 type Status = Result<(), &'static str>;
@@ -30,6 +31,8 @@ struct Validation {
     due: Instant,
     pending: Option<Pending>,
     status: Option<Status>,
+    #[cfg(windows)]
+    watch: Option<watch::Subscription>,
 }
 
 #[derive(Default)]
@@ -80,6 +83,8 @@ impl DirectoryEdit {
                 due: if commit { now } else { now + CHECK_DELAY },
                 pending: None,
                 status: None,
+                #[cfg(windows)]
+                watch: None,
             });
         }
         let validation = self.validation.as_mut()?;
@@ -93,29 +98,36 @@ impl DirectoryEdit {
             }
         });
         validation.status = Some(status);
-        validation.due = Instant::now() + REFRESH_INTERVAL;
-        if let Some(ctx) = ctx.filter(|_| purpose != Purpose::Finish) {
-            ctx.request_repaint_after(REFRESH_INTERVAL);
-        }
         Some(status)
     }
 }
 
 impl Validation {
     fn poll(&mut self, ctx: Option<&egui::Context>) -> Option<Check> {
-        if self.pending.is_none() {
-            if let Some(delay) = self.due.checked_duration_since(Instant::now()) {
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint_after(delay);
-                    return None;
-                }
-                if self.status.is_some() {
-                    return None;
-                }
+        #[cfg(windows)]
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(watch::Subscription::changed)
+        {
+            self.pending = None;
+            self.watch = None;
+            self.due = Instant::now();
+            if let Err(reason) = self.start(ctx) {
+                return Some(Err(reason));
             }
-            match start(ctx, &self.input, &self.default) {
-                Ok(pending) => self.pending = Some(pending),
-                Err(reason) => return Some(Err(reason)),
+        }
+        if self.pending.is_none() {
+            if self.status.is_some() {
+                return None;
+            }
+            if let (Some(ctx), Some(delay)) = (ctx, self.due.checked_duration_since(Instant::now()))
+            {
+                ctx.request_repaint_after(delay);
+                return None;
+            }
+            if let Err(reason) = self.start(ctx) {
+                return Some(Err(reason));
             }
         }
         let Pending { rx, deadline } = self.pending.as_ref()?;
@@ -128,8 +140,6 @@ impl Validation {
                         ctx.request_repaint_after(delay);
                         return None;
                     }
-                    // A blocked OS call cannot be cancelled. Don't spawn periodic retries
-                    // while it is still running. An explicit new request can supersede it.
                     self.status = Some(Err(TIMED_OUT));
                     return None;
                 }
@@ -143,28 +153,36 @@ impl Validation {
         self.pending = None;
         Some(if expired { Err(TIMED_OUT) } else { result })
     }
-}
-
-fn start(
-    ctx: Option<&egui::Context>,
-    input: &str,
-    default: &Path,
-) -> Result<Pending, &'static str> {
-    let input = input.to_owned();
-    let default = default.to_owned();
-    let (tx, rx) = flume::bounded(1);
-    let wake = ctx.cloned().map(Wake::from);
-    let deadline = Instant::now() + CHECK_TIMEOUT;
-    std::thread::Builder::new()
-        .name("capture-directory-check".into())
-        .spawn(move || {
-            let _ = tx.send(CheckedDirectory::validate(input, &default));
-            if let Some(wake) = wake {
-                wake.now();
-            }
-        })
-        .map_err(|_| tr!(directory.check_failed))?;
-    Ok(Pending { rx, deadline })
+    fn start(&mut self, ctx: Option<&egui::Context>) -> Result<(), &'static str> {
+        let input = self.input.clone();
+        let default = self.default.clone();
+        let (tx, rx) = flume::bounded(1);
+        let wake = ctx.cloned().map(Wake::from);
+        let deadline = Instant::now() + CHECK_TIMEOUT;
+        #[cfg(windows)]
+        let listener = if self.purpose != Purpose::Finish && wake.is_some() {
+            watch::subscribe(&mut self.watch)
+        } else {
+            None
+        };
+        std::thread::Builder::new()
+            .name("capture-directory-check".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                let watch = listener.and_then(|listener| listener.arm(&input, &default));
+                let _ = tx.send(CheckedDirectory::validate(input, &default));
+                if let Some(wake) = wake {
+                    wake.now();
+                    #[cfg(windows)]
+                    if let Some(watch) = watch {
+                        watch.wait(&wake);
+                    }
+                }
+            })
+            .map_err(|_| tr!(directory.check_failed))?;
+        self.pending = Some(Pending { rx, deadline });
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +283,8 @@ mod tests {
                     deadline: Instant::now() + CHECK_TIMEOUT,
                 }),
                 status: None,
+                #[cfg(windows)]
+                watch: None,
             }),
         };
         let mut saved = ConfigStore::default();
@@ -296,6 +316,8 @@ mod tests {
                     deadline: Instant::now(),
                 }),
                 status: None,
+                #[cfg(windows)]
+                watch: None,
             }),
         };
         let mut saved = ConfigStore::default();
@@ -328,5 +350,28 @@ mod tests {
             Some(Ok(()))
         );
         assert_eq!(saved.get().capture_preferences.directory, same);
+    }
+
+    #[test]
+    fn event_only_unchanged_input_does_not_repeat_a_check() {
+        let root = TestDir::new();
+        let target = root.0.join("data");
+        let mut edit = DirectoryEdit::default();
+        let mut config = ConfigStore::default();
+        assert_eq!(
+            edit.update(None, &mut config, &target, Purpose::Commit),
+            Some(Ok(()))
+        );
+        edit.validation.as_mut().unwrap().due = Instant::now() - Duration::from_secs(3);
+        std::fs::write(&target, b"keep").unwrap();
+        assert_eq!(
+            edit.update(None, &mut config, &target, Purpose::Commit),
+            Some(Ok(()))
+        );
+        edit.replace(String::new());
+        assert!(matches!(
+            edit.update(None, &mut config, &target, Purpose::Commit),
+            Some(Err(_))
+        ));
     }
 }

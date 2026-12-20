@@ -4,6 +4,8 @@ pub mod config;
 pub mod data_pipeline;
 pub mod events;
 pub mod logger;
+#[cfg(windows)]
+pub(crate) mod signal;
 
 #[cfg(test)]
 mod test_dir;

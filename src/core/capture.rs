@@ -212,7 +212,7 @@ impl CaptureSession {
         }
     }
 
-    fn flush_batch(&mut self) {
+    pub(crate) fn flush_batch(&mut self) {
         let Some(sender) = &self.sender else { return };
         if self.batch.is_empty() {
             return;
@@ -331,22 +331,25 @@ fn run_capture(
 ) -> io::Result<()> {
     let mut writer = CaptureWriter::new(directory, limits, Instant::now());
     writer.check_space(0, Instant::now(), probe)?;
-    let mut maintenance = Instant::now() + CHECK_INTERVAL;
     let result = (|| {
         loop {
-            let now = Instant::now();
-            if now >= maintenance {
-                writer.maintain(now, probe)?;
-                maintenance = now + CHECK_INTERVAL;
-            }
-            match records.recv_deadline(maintenance) {
-                Ok(batch) => {
-                    for record in batch {
-                        writer.write(&record, Instant::now(), probe)?;
-                    }
+            let batch = if let Some(deadline) = writer.deadline() {
+                let now = Instant::now();
+                if now >= deadline {
+                    writer.maintain(now)?;
+                    continue;
                 }
-                Err(flume::RecvTimeoutError::Timeout) => {}
-                Err(flume::RecvTimeoutError::Disconnected) => break,
+                match records.recv_deadline(deadline) {
+                    Ok(batch) => batch,
+                    Err(flume::RecvTimeoutError::Timeout) => continue,
+                    Err(flume::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                let Ok(batch) = records.recv() else { break };
+                batch
+            };
+            for record in batch {
+                writer.write(&record, Instant::now(), probe)?;
             }
         }
         Ok(())
@@ -399,7 +402,8 @@ struct CaptureWriter<'a> {
     bytes_since_check: u64,
     text: Vec<u8>,
     pending_text: Option<CaptureRecord>,
-    last_write: Instant,
+    flush_at: Option<Instant>,
+    last_partial: Instant,
 }
 
 impl<'a> CaptureWriter<'a> {
@@ -413,7 +417,8 @@ impl<'a> CaptureWriter<'a> {
             bytes_since_check: 0,
             text: Vec::new(),
             pending_text: None,
-            last_write: now,
+            flush_at: None,
+            last_partial: now,
         }
     }
 
@@ -456,7 +461,10 @@ impl<'a> CaptureWriter<'a> {
             self.write_bytes(ready)?;
         }
         self.pending_text = pending.map(|(_, line)| line);
-        self.last_write = now;
+        self.flush_at.get_or_insert(now + CHECK_INTERVAL);
+        if self.pending_text.is_some() {
+            self.last_partial = now;
+        }
         Ok(())
     }
 
@@ -517,23 +525,23 @@ impl<'a> CaptureWriter<'a> {
         self.write_bytes(self.text.len())
     }
 
-    fn maintain(
-        &mut self,
-        now: Instant,
-        probe: &mut impl FnMut(&Path) -> io::Result<u64>,
-    ) -> io::Result<()> {
-        if self.file.is_none() {
-            return Ok(());
-        }
-        self.check_space(0, now, probe)?;
+    fn deadline(&self) -> Option<Instant> {
+        self.file.as_ref()?;
+        let rotation = self.started + self.limits.segment_age;
+        Some(self.flush_at.map_or(rotation, |flush| rotation.min(flush)))
+    }
+
+    fn maintain(&mut self, now: Instant) -> io::Result<()> {
         if now.duration_since(self.started) >= self.limits.segment_age {
             return self.finish_segment(true);
         }
-        // A final binary RX byte can look like the start of a UTF-8 character.
-        // Do not leave the last read unwritten while the device is idle.
-        if now.duration_since(self.last_write) >= CHECK_INTERVAL {
+        if now.duration_since(self.last_partial) >= CHECK_INTERVAL {
             self.flush_pending_text()?;
         }
+        self.flush_at = self
+            .pending_text
+            .as_ref()
+            .map(|_| self.last_partial + CHECK_INTERVAL);
         if let Some(file) = &mut self.file {
             file.output.flush()?;
         }
@@ -562,6 +570,7 @@ impl<'a> CaptureWriter<'a> {
 
     fn finish_segment(&mut self, complete: bool) -> io::Result<()> {
         self.flush_pending_text()?;
+        self.flush_at = None;
         if let Some(file) = self.file.take() {
             file.finish(complete)?;
         }
