@@ -66,18 +66,16 @@ fn updated_capture_options_take_effect_on_the_next_connection_without_restart() 
     app.config.apply(Change::Directory(
         CheckedDirectory::validate(records.0.to_str().unwrap().into(), &config.0).unwrap(),
     ));
-    app.config.apply(Change::RecordRaw(true));
+    app.config.apply(Change::RecordLog(true));
     app.terminal
         .run_mock_session(&tx, &app.config.get().capture_preferences, b"first");
     let session = records.only_child();
-    assert_eq!(fs::read(session.join("000001-rx.bin")).unwrap(), b"first");
-    assert!(!session.join("000001.log").exists());
 
-    app.config.apply(Change::RecordRaw(false));
+    app.config.apply(Change::RecordLog(false));
     app.terminal
         .run_mock_session(&tx, &app.config.get().capture_preferences, b"second");
     assert_eq!(records.only_child(), session);
-    assert_eq!(fs::read(session.join("000001-rx.bin")).unwrap(), b"first");
+    assert_eq!(records.recorded_bytes().rx, b"first");
 }
 
 #[test]
@@ -99,7 +97,6 @@ fn exit_persists_all_settings_from_the_same_edit() {
         segment_size_mib: 5,
         segment_duration_minutes: 12,
         directory: records.0.to_str().unwrap().into(),
-        ..Default::default()
     };
     for change in [
         Change::Appearance(Appearance::Dark),
@@ -128,11 +125,7 @@ fn exit_persists_all_settings_from_the_same_edit() {
         &reopened.config.get().capture_preferences,
         b"after restart",
     );
-    let session = records.only_child();
-    assert!(fs::read_to_string(session.join("000001.log"))
-        .unwrap()
-        .ends_with(" RX after restart\n"));
-    assert!(!session.join("000001-rx.bin").exists());
+    assert!(records.capture_log().ends_with(" RX after restart\n"));
 }
 
 #[test]
@@ -177,7 +170,7 @@ fn exiting_with_a_live_connection_closes_the_port_and_finalizes_capture() {
     let records = TestDir::new();
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx.clone(), rx, config::open_at(root.0.join("app.json")));
-    app.config.apply(Change::RecordRaw(true));
+    app.config.apply(Change::RecordLog(true));
     app.config.apply(Change::Directory(
         CheckedDirectory::validate(records.0.to_str().unwrap().into(), &root.0).unwrap(),
     ));
@@ -190,10 +183,7 @@ fn exiting_with_a_live_connection_closes_the_port_and_finalizes_capture() {
         xilink_ui::controls::Status::Idle
     ));
     let session = records.only_child();
-    assert_eq!(
-        fs::read(session.join("000001-rx.bin")).unwrap(),
-        b"last packet"
-    );
+    assert_eq!(records.recorded_bytes().rx, b"last packet");
     assert_eq!(fs::read_dir(session).unwrap().count(), 1);
 }
 

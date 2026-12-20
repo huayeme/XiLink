@@ -109,7 +109,7 @@ impl Terminal {
 
 fn capture_to(root: &TestDir) -> CapturePreferences {
     CapturePreferences {
-        raw: true,
+        readable: true,
         directory: root.0.to_str().unwrap().to_owned(),
         ..Default::default()
     }
@@ -166,9 +166,9 @@ fn duplex_partial_writes_and_transient_reads_drain_in_order() {
     assert_eq!(progress.accepted(), expected.len());
     assert!(!terminal.draft.send_pending());
     assert_eq!(terminal.records.totals(), (5, 8));
-    let session = root.only_child();
-    assert_eq!(fs::read(session.join("000001-rx.bin")).unwrap(), b"reply");
-    assert_eq!(fs::read(session.join("000001-tx.bin")).unwrap(), expected);
+    let saved = root.recorded_bytes();
+    assert_eq!(saved.rx, b"reply");
+    assert_eq!(saved.tx, expected);
 }
 
 #[test]
@@ -341,9 +341,9 @@ fn close_drains_pending_input_even_if_the_display_is_overloaded() {
         matches!(&events[events.len()-2], BackgroundEvent::DisplayGap {rx_bytes,tx_bytes:0}
         if *rx_bytes as usize == input.len() - DISPLAY_QUEUE_BYTES)
     );
-    let directory = root.only_child();
-    assert!(fs::read(directory.join("000001-rx.bin")).unwrap() == input);
-    assert!(!directory.join("000001-tx.bin").exists());
+    let saved = root.recorded_bytes();
+    assert!(saved.rx == input);
+    assert!(saved.tx.is_empty());
 }
 
 #[test]
@@ -435,8 +435,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
 #[test]
 fn readable_capture_joins_partial_writes_only_within_one_send() {
     let root = TestDir::new();
-    let mut capture = capture_to(&root);
-    capture.readable = true;
+    let capture = capture_to(&root);
     let (events, _receiver) = event_channel(Wake::default());
     let (tx, requests) = flume::bounded(3);
     // The same two bytes form a cent sign in one send, then arrive as two independent sends.
@@ -464,12 +463,7 @@ fn readable_capture_joins_partial_writes_only_within_one_send() {
         1,
     );
     assert_eq!(report.result(), Some(&Ok(())));
-    let dir = root.only_child();
-    assert_eq!(
-        fs::read(dir.join("000001-tx.bin")).unwrap(),
-        [0xC2, 0xA2, 0xC2, 0xA2]
-    );
-    let log = fs::read_to_string(dir.join("000001.log")).unwrap();
+    let log = root.capture_log();
     let lines: Vec<_> = log
         .lines()
         .map(|line| line.split_once("] ").unwrap().1)
@@ -520,10 +514,7 @@ fn pausing_and_clearing_the_display_never_truncates_capture() {
     assert_eq!(t.records.totals().0, 5);
     session.unwrap().finish();
     assert!(notices.is_empty());
-    assert_eq!(
-        fs::read(root.only_child().join("000001-rx.bin")).unwrap(),
-        b"beforeafter"
-    );
+    assert_eq!(root.recorded_bytes().rx, b"beforeafter");
 }
 
 impl Terminal {
@@ -588,10 +579,7 @@ fn previous_capture_failure_after_reconnect_is_announced_once() {
     assert!(terminal.connection.finishing.is_empty());
     assert_eq!(terminal.status_bar_hint().1, tr!(status.recording));
     terminal.on_exit(&app, Default::default());
-    assert_eq!(
-        fs::read(root.only_child().join("000001-rx.bin")).unwrap(),
-        b"new"
-    );
+    assert_eq!(root.recorded_bytes().rx, b"new");
     let failures: Vec<_> = notices.try_iter().filter(|n| n.is_error).collect();
     assert_eq!(failures.len(), 1);
     assert_eq!(

@@ -7,10 +7,6 @@ impl TestDir {
     fn writer(&self, start: Instant) -> CaptureWriter<'_> {
         CaptureWriter::new(
             &self.0,
-            CaptureModes {
-                raw: true,
-                readable: true,
-            },
             CaptureLimits {
                 segment_bytes: 1024 * 1024,
                 segment_age: Duration::from_secs(60),
@@ -61,10 +57,9 @@ fn modbus_request_is_complete_before_the_reply() {
         timestamp(time),
         timestamp(time)
     );
-    assert_eq!(dir.log("000001.log.partial"), expected);
+    assert_eq!(dir.log(&format!("{}.partial", log_name(time))), expected);
     writer.finish_segment(true).unwrap();
-    assert_eq!(dir.log("000001.log"), expected);
-    assert_eq!(fs::read(dir.0.join("000001-tx.bin")).unwrap(), request);
+    assert_eq!(dir.log(&log_name(time)), expected);
 }
 
 #[test]
@@ -82,7 +77,7 @@ fn two_separate_sends_never_form_one_character() {
         .unwrap();
     writer.finish_segment(true).unwrap();
     assert_eq!(
-        dir.log("000001.log"),
+        dir.log(&log_name(time)),
         format!(
             "{} TX \\xC2\n{} TX \\xA2\n",
             timestamp(time),
@@ -95,7 +90,6 @@ fn two_separate_sends_never_form_one_character() {
 fn capture_thread_preserves_send_boundaries_through_chunking_and_close() {
     let root = TestDir::new();
     let preferences = CapturePreferences {
-        raw: true,
         readable: true,
         directory: root.0.to_str().unwrap().to_owned(),
         ..Default::default()
@@ -113,13 +107,7 @@ fn capture_thread_preserves_send_boundaries_through_chunking_and_close() {
     session.finish();
     assert_eq!(report.result(), Some(&Ok(())));
 
-    let dir = fs::read_dir(&root.0)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let log = fs::read_to_string(dir.join("000001.log")).unwrap();
+    let log = root.capture_log();
     let t = timestamp(time);
     assert_eq!(
         log,
@@ -129,9 +117,6 @@ fn capture_thread_preserves_send_boundaries_through_chunking_and_close() {
             tr!(sample.first)
         )
     );
-    first.push(0xa2);
-    assert_eq!(fs::read(dir.join("000001-tx.bin")).unwrap(), first);
-    assert_eq!(fs::read(dir.join("000001-rx.bin")).unwrap(), b"OK\xcd");
 }
 
 #[test]
@@ -148,7 +133,7 @@ fn split_utf8_stays_readable_within_a_send_or_consecutive_reads() {
             writer.write(&part, now, &mut space).unwrap();
         }
         writer.finish_segment(true).unwrap();
-        let log = dir.log("000001.log");
+        let log = dir.log(&log_name(time));
         let decoded: String = log
             .lines()
             .map(|line| line.split_once("] ").unwrap().1.split_once(' ').unwrap().1)
@@ -173,9 +158,9 @@ fn an_incomplete_read_is_flushed_before_a_send_and_after_idle() {
     writer.maintain(now + CHECK_INTERVAL, &mut space).unwrap();
     let t = timestamp(time);
     let expected = format!("{t} RX A\\xC2\n{t} TX B\n{t} RX \\xA2\\xCD\n");
-    assert_eq!(dir.log("000001.log.partial"), expected);
+    assert_eq!(dir.log(&format!("{}.partial", log_name(time))), expected);
     writer.finish_segment(true).unwrap();
-    assert_eq!(dir.log("000001.log"), expected);
+    assert_eq!(dir.log(&log_name(time)), expected);
 }
 
 #[test]
@@ -190,41 +175,52 @@ fn configured_minutes_rotate_files_from_the_first_record_at_the_exact_deadline()
     });
     assert_eq!(writer.limits.segment_bytes, 3 * 1024 * 1024);
     let first = start + Duration::from_secs(30);
+    let start_time = Local::now();
     for (seconds, bytes) in [(0, b"A"), (119, b"B"), (120, b"C")] {
-        let now = first + Duration::from_secs(seconds);
+        let elapsed = Duration::from_secs(seconds);
         writer
-            .write(&record(Rx, Local::now(), bytes), now, &mut space)
+            .write(
+                &record(Rx, start_time + elapsed, bytes),
+                first + elapsed,
+                &mut space,
+            )
             .unwrap();
     }
     writer.finish_segment(true).unwrap();
-    assert_eq!(fs::read(dir.0.join("000001-rx.bin")).unwrap(), b"AB");
-    assert_eq!(fs::read(dir.0.join("000002-rx.bin")).unwrap(), b"C");
+    let second_time = start_time + Duration::from_secs(120);
+    assert_eq!(
+        dir.log(&log_name(start_time)),
+        format!(
+            "{} RX A\n{} RX B\n",
+            timestamp(start_time),
+            timestamp(start_time + Duration::from_secs(119))
+        )
+    );
+    assert_eq!(
+        dir.log(&log_name(second_time)),
+        format!("{} RX C\n", timestamp(second_time))
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
 
 #[test]
 fn time_rotation_does_not_create_a_new_log_for_an_old_byte() {
-    for raw in [true, false] {
-        let dir = TestDir::new();
-        let now = Instant::now();
-        let mut writer = dir.writer(now);
-        writer.modes.raw = raw;
-        let time = Local::now();
-        writer
-            .write(&record(Rx, time, b"A\xCD"), now, &mut space)
-            .unwrap();
-        writer
-            .maintain(now + writer.limits.segment_age, &mut space)
-            .unwrap();
-        writer.finish_segment(true).unwrap();
-        assert_eq!(
-            dir.log("000001.log"),
-            format!("{} RX A\\xCD\n", timestamp(time))
-        );
-        assert!(!dir.0.join("000002.log").exists());
-        if raw {
-            assert_eq!(fs::read(dir.0.join("000001-rx.bin")).unwrap(), b"A\xCD");
-        }
-    }
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let mut writer = dir.writer(now);
+    let time = Local::now();
+    writer
+        .write(&record(Rx, time, b"A\xCD"), now, &mut space)
+        .unwrap();
+    writer
+        .maintain(now + writer.limits.segment_age, &mut space)
+        .unwrap();
+    writer.finish_segment(true).unwrap();
+    assert_eq!(dir.only_child(), dir.0.join(log_name(time)));
+    assert_eq!(
+        dir.log(&log_name(time)),
+        format!("{} RX A\\xCD\n", timestamp(time))
+    );
 }
 
 #[test]
@@ -243,73 +239,50 @@ fn size_rotation_does_not_join_bytes_across_files() {
         .write(&record(Rx, time, b"\xA2B"), now, &mut space)
         .unwrap();
     writer.finish_segment(true).unwrap();
-    assert_eq!(dir.log("000001.log"), first);
-    assert_eq!(dir.log("000002.log"), second);
-    assert_eq!(fs::read(dir.0.join("000001-rx.bin")).unwrap(), b"A\xC2");
-    assert_eq!(fs::read(dir.0.join("000002-rx.bin")).unwrap(), b"\xA2B");
+    assert_eq!(dir.log(&log_name(time)), first);
+    assert_eq!(
+        dir.log(&time.format("%Y%m%d_%H%M%S_%3f_1.log").to_string()),
+        second
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
 
 #[test]
-fn raw_only_capture_rotates_both_files_on_the_first_byte_over_the_limit() {
+fn disabled_capture_creates_nothing() {
     let root = TestDir::new();
     let preferences = CapturePreferences {
-        raw: true,
         directory: root.0.to_str().unwrap().into(),
-        segment_size_mib: 1,
         ..Default::default()
     };
-    let plan = CapturePlan::new(&preferences, Wake::default()).unwrap();
-    let report = plan.report();
-    let mut session = plan.start("mock").unwrap();
-    let time = Local::now();
-    let mut first = vec![0x55; 1024 * 1024 - 1];
-    session.record(Rx, time, &first, false);
-    session.record(Tx, time, b"AB", true);
-    session.record(Rx, time, b"C", false);
-    session.record(Rx, time, b"D", false);
-    session.record(Tx, time, b"E", true);
-    session.finish();
-    assert_eq!(report.result(), Some(&Ok(())));
-
-    let dir = root.only_child();
-    first.push(b'C');
-    assert!(fs::read(dir.join("000001-rx.bin")).unwrap() == first);
-    assert_eq!(fs::read(dir.join("000001-tx.bin")).unwrap(), b"AB");
-    assert_eq!(fs::read(dir.join("000002-rx.bin")).unwrap(), b"D");
-    assert_eq!(fs::read(dir.join("000002-tx.bin")).unwrap(), b"E");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
+    assert!(CapturePlan::new(&preferences, Wake::default()).is_none());
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
 }
 
 #[test]
-fn disabled_capture_creates_nothing_and_single_modes_only_create_requested_files() {
-    for (raw, readable) in [(false, false), (true, false), (false, true)] {
-        let root = TestDir::new();
-        let preferences = CapturePreferences {
-            raw,
-            readable,
-            directory: root.0.to_str().unwrap().into(),
-            ..Default::default()
-        };
-        let plan = CapturePlan::new(&preferences, Wake::default());
-        if !raw && !readable {
-            assert!(plan.is_none());
-            assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
-            continue;
-        }
-        let plan = plan.unwrap();
-        let report = plan.report();
-        let mut session = plan.start("COM5").unwrap();
-        let time = Local::now();
-        session.record(Rx, time, b"hello", false);
-        session.record(Tx, time, b"world", true);
-        session.finish();
-        assert_eq!(report.result(), Some(&Ok(())));
-        let path = root.only_child();
-        assert_eq!(path.join("000001-rx.bin").is_file(), raw);
-        assert_eq!(path.join("000001-tx.bin").is_file(), raw);
-        assert_eq!(path.join("000001.log").is_file(), readable);
-        assert_eq!(fs::read_dir(path).unwrap().count(), if raw { 2 } else { 1 });
-    }
+fn capture_rotates_at_the_encoded_byte_limit_including_both_directions() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let mut writer = dir.writer(now);
+    let time = Local::now();
+    let stamp = timestamp(time);
+    let first = format!("{stamp} RX a\n{stamp} TX \\xFF\n");
+    writer.limits.segment_bytes = first.len() as u64;
+    writer
+        .write(&record(Rx, time, b"a"), now, &mut space)
+        .unwrap();
+    writer
+        .write(&record(Tx, time, &[0xff]), now, &mut space)
+        .unwrap();
+    let next = time + Duration::from_millis(1);
+    writer
+        .write(&record(Tx, next, b"b"), now, &mut space)
+        .unwrap();
+    writer.finish_segment(true).unwrap();
+    assert_eq!(dir.log(&log_name(time)), first);
+    assert_eq!(
+        dir.log(&log_name(next)),
+        format!("{} TX b\n", timestamp(next))
+    );
 }
 
 #[test]
@@ -348,10 +321,6 @@ fn low_space_refuses_new_data_and_leaves_existing_segment_marked_partial() {
     let mut free = [u64::MAX, u64::MAX, FREE_RESERVE].into_iter();
     let error = run_capture(
         &root.0,
-        CaptureModes {
-            raw: true,
-            readable: false,
-        },
         (&CapturePreferences::default()).into(),
         &records,
         &outcome,
@@ -360,10 +329,13 @@ fn low_space_refuses_new_data_and_leaves_existing_segment_marked_partial() {
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert_eq!(
-        root.only_child().file_name().unwrap(),
-        "000001-rx.bin.partial"
+        root.only_child(),
+        root.0.join(format!("{}.partial", log_name(time)))
     );
-    assert_eq!(fs::read(root.only_child()).unwrap(), b"safe");
+    assert_eq!(
+        fs::read_to_string(root.only_child()).unwrap(),
+        format!("{} RX safe\n", timestamp(time))
+    );
 }
 
 #[test]
@@ -398,46 +370,17 @@ fn stalled_capture_queue_stops_once_without_blocking_or_publishing_a_complete_fi
     let root = TestDir::new();
     run_capture(
         &root.0,
-        CaptureModes {
-            raw: true,
-            readable: false,
-        },
         (&CapturePreferences::default()).into(),
         &records,
         &outcome,
         &mut space,
     )
     .unwrap();
-    assert_eq!(
-        root.only_child().file_name().unwrap(),
-        "000001-rx.bin.partial"
-    );
-    assert_eq!(fs::read(root.only_child()).unwrap(), vec![42; BATCH_BYTES]);
-}
-
-#[test]
-fn raw_tx_reaching_the_limit_first_rotates_both_directions() {
-    let dir = TestDir::new();
-    let now = Instant::now();
-    let mut writer = dir.writer(now);
-    writer.modes.readable = false;
-    writer.limits.segment_bytes = 4;
-    for (direction, bytes) in [
-        (Rx, &b"a"[..]),
-        (Tx, b"123"),
-        (Tx, b"4"),
-        (Tx, b"5"),
-        (Rx, b"b"),
-    ] {
-        writer
-            .write(&record(direction, Local::now(), bytes), now, &mut space)
-            .unwrap();
-    }
-    writer.finish_segment(true).unwrap();
-    assert_eq!(fs::read(dir.0.join("000001-tx.bin")).unwrap(), b"1234");
-    assert_eq!(fs::read(dir.0.join("000001-rx.bin")).unwrap(), b"a");
-    assert_eq!(fs::read(dir.0.join("000002-tx.bin")).unwrap(), b"5");
-    assert_eq!(fs::read(dir.0.join("000002-rx.bin")).unwrap(), b"b");
+    let partial = root.only_child();
+    assert!(partial.to_string_lossy().ends_with(".log.partial"));
+    let data = fs::read_to_string(partial).unwrap();
+    assert!(data.ends_with(&format!(" RX {}\n", "*".repeat(BATCH_BYTES))));
+    assert_eq!(data.lines().count(), 1);
 }
 
 #[test]
@@ -495,4 +438,74 @@ fn the_first_final_result_is_immutable_and_only_wakes_once() {
         assert_eq!(report.result(), Some(&expected));
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Duration::ZERO]);
     }
+}
+
+fn log_name(time: DateTime<Local>) -> String {
+    time.format("%Y%m%d_%H%M%S_%3f.log").to_string()
+}
+
+#[test]
+fn log_only_records_both_directions_in_one_timestamped_file() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let time = Local::now();
+    let mut writer = dir.writer(now);
+    writer
+        .write(&record(Tx, time, b"AT\r\n"), now, &mut space)
+        .unwrap();
+    let later = time + Duration::from_millis(42);
+    writer
+        .write(&record(Rx, later, b"OK"), now, &mut space)
+        .unwrap();
+    writer.finish_segment(true).unwrap();
+    let name = log_name(time);
+    assert_eq!(dir.only_child(), dir.0.join(&name));
+    assert_eq!(
+        dir.log(&name),
+        format!(
+            "{} TX AT\\r\\n\n{} RX OK\n",
+            timestamp(time),
+            timestamp(later)
+        )
+    );
+}
+
+#[test]
+fn log_only_finishing_never_overwrites_a_file_added_during_capture() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let time = Local::now();
+    let mut writer = dir.writer(now);
+    writer
+        .write(&record(Rx, time, b"first"), now, &mut space)
+        .unwrap();
+    let partial = dir.only_child();
+    assert_eq!(partial, dir.0.join(format!("{}.partial", log_name(time))));
+    let occupied = partial.with_extension("");
+    fs::write(&occupied, b"keep").unwrap();
+    writer.finish_segment(true).unwrap();
+    assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+    assert!(!partial.exists());
+    let next = time.format("%Y%m%d_%H%M%S_%3f_1.log").to_string();
+    assert_eq!(dir.log(&next), format!("{} RX first\n", timestamp(time)));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
+fn existing_partial_is_never_reused_or_removed() {
+    let dir = TestDir::new();
+    let now = Instant::now();
+    let time = Local::now();
+    let existing = dir.0.join(format!("{}.partial", log_name(time)));
+    fs::write(&existing, b"previous").unwrap();
+    let mut writer = dir.writer(now);
+    writer
+        .write(&record(Rx, time, b"next"), now, &mut space)
+        .unwrap();
+    writer.finish_segment(true).unwrap();
+    assert_eq!(fs::read(existing).unwrap(), b"previous");
+    assert_eq!(
+        dir.log(&time.format("%Y%m%d_%H%M%S_%3f_1.log").to_string()),
+        format!("{} RX next\n", timestamp(time))
+    );
 }

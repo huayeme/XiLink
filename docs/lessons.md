@@ -167,7 +167,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 30　暂停、复制、清空与磁盘记录互相影响 · 防回归
 
-显示和文件写入各自消费收发数据。暂停冻结当前画面，复制使用可见记录快照。清空时同时重置统计与遗漏数，保留已写文件。暂停中继续收发，清空后逐字节核对两个方向的 BIN 文件。[`pause_copy_resume`](../src/modules/terminal/tests/interactions.rs) · [`pausing_and_clearing`](../src/modules/terminal/serial/tests.rs) · [`clearing_after_overload`](../src/modules/terminal/tests.rs)
+显示和文件写入各自消费收发数据。暂停冻结当前画面，复制使用可见记录快照。清空时同时重置统计与遗漏数，保留已写文件。测试中模拟暂停期间的收发，确认清空界面后日志仍保留完整记录。[`pause_copy_resume`](../src/modules/terminal/tests/interactions.rs) · [`pausing_and_clearing`](../src/modules/terminal/serial/tests.rs) · [`clearing_after_overload`](../src/modules/terminal/tests.rs)
 
 ### 31　没有新数据，切换格式无效或最后一包不显示 · 防回归
 
@@ -177,9 +177,9 @@ cargo test --locked --workspace picking_the_same_directory
 
 驱动分次写入同一条指令时要保留发送边界。一次发送或连续读取中拆开的 UTF-8 字符可以续接，独立发送、断线重连和分段边界不能串起来。用同一组字节分别做一次分块写和两次独立发送，比较日志。[`split_utf8_stays`](../src/core/capture/tests.rs) · [`two_separate_sends`](../src/core/capture/tests.rs) · [`open_close_and_reopen`](../src/modules/terminal/tests/lifecycle.rs)
 
-### 33　只开 BIN 时分段失效，收发文件编号错位 · 防回归
+### 33　收发日志分段与同名文件保护 · 防回归
 
-仅开启原始数据时也要检查大小。分别让接收和发送先越过上限，检查两个方向在同一边界换段。时间分段从第一条记录起算，测到期前、到期时和跨段残留字节。[`raw_only_capture`](../src/core/capture/tests.rs) · [`raw_tx_reaching`](../src/core/capture/tests.rs) · [`configured_minutes_rotate`](../src/core/capture/tests.rs)
+收发共用一份日志。按编码后的字节数和首条记录起算的时长分段，检查边界处的 UTF-8 残留字节。模拟已有同名临时文件，以及写入期间出现同名日志的情况，确认原文件保留，新日志另存。[`capture_rotates_at_the_encoded_byte_limit`](../src/core/capture/tests.rs) · [`configured_minutes_rotate`](../src/core/capture/tests.rs) · [`existing_partial_is_never_reused`](../src/core/capture/tests.rs) · [`log_only_finishing_never_overwrites`](../src/core/capture/tests.rs)
 
 ### 34　看起来流畅，却不能证明缓存和渲染有上限 · 防回归
 

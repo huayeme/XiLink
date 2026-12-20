@@ -3,7 +3,7 @@ use crate::core::data_pipeline::incomplete_utf8_suffix;
 use crate::core::events::Wake;
 use chrono::{DateTime, Local};
 use flume::{Receiver, Sender, TrySendError};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,13 +36,6 @@ impl CaptureDirection {
         match self {
             Self::Rx => "RX",
             Self::Tx => "TX",
-        }
-    }
-
-    fn file(self) -> usize {
-        match self {
-            Self::Rx => 0,
-            Self::Tx => 1,
         }
     }
 }
@@ -136,7 +129,7 @@ pub(crate) struct CapturePlan {
 
 impl CapturePlan {
     pub(crate) fn new(preferences: &CapturePreferences, wake: Wake) -> Option<Self> {
-        preferences.enabled().then(|| Self {
+        preferences.readable.then(|| Self {
             preferences: preferences.clone(),
             report: CaptureReport::new(wake),
         })
@@ -275,12 +268,6 @@ impl CaptureSession {
     }
 }
 
-#[derive(Clone, Copy)]
-struct CaptureModes {
-    raw: bool,
-    readable: bool,
-}
-
 struct CaptureLimits {
     segment_bytes: u64,
     segment_age: Duration,
@@ -319,13 +306,8 @@ fn capture_worker(
             return;
         }
     };
-    let modes = CaptureModes {
-        raw: preferences.raw,
-        readable: preferences.readable,
-    };
     let result = run_capture(
         &directory,
-        modes,
         preferences.into(),
         &records,
         outcome,
@@ -342,13 +324,12 @@ fn capture_worker(
 
 fn run_capture(
     directory: &Path,
-    modes: CaptureModes,
     limits: CaptureLimits,
     records: &Receiver<Vec<CaptureRecord>>,
     outcome: &Completion,
     probe: &mut impl FnMut(&Path) -> io::Result<u64>,
 ) -> io::Result<()> {
-    let mut writer = CaptureWriter::new(directory, modes, limits, Instant::now());
+    let mut writer = CaptureWriter::new(directory, limits, Instant::now());
     writer.check_space(0, Instant::now(), probe)?;
     let mut maintenance = Instant::now() + CHECK_INTERVAL;
     let result = (|| {
@@ -411,10 +392,8 @@ fn new_session_dir(base: &Path, port: &str) -> io::Result<PathBuf> {
 
 struct CaptureWriter<'a> {
     directory: &'a Path,
-    modes: CaptureModes,
     limits: CaptureLimits,
-    files: [Option<CaptureFile>; 3],
-    segment: u64,
+    file: Option<CaptureFile>,
     started: Instant,
     checked: Instant,
     bytes_since_check: u64,
@@ -424,13 +403,11 @@ struct CaptureWriter<'a> {
 }
 
 impl<'a> CaptureWriter<'a> {
-    fn new(directory: &'a Path, modes: CaptureModes, limits: CaptureLimits, now: Instant) -> Self {
+    fn new(directory: &'a Path, limits: CaptureLimits, now: Instant) -> Self {
         Self {
             directory,
-            modes,
             limits,
-            files: [None, None, None],
-            segment: 1,
+            file: None,
             started: now,
             checked: now,
             bytes_since_check: 0,
@@ -446,61 +423,40 @@ impl<'a> CaptureWriter<'a> {
         now: Instant,
         probe: &mut impl FnMut(&Path) -> io::Result<u64>,
     ) -> io::Result<()> {
-        let raw_length = if self.modes.raw {
-            record.bytes.len() as u64
-        } else {
-            0
-        };
-        let raw_file = record.direction.file();
-        // Count the escaped form of any unfinished line now, so it always fits
-        // in the same segment as its raw bytes, even if no more data arrives.
+        // Include any held UTF-8 suffix in the size check before accepting a record.
         let mut pending = self.prepare_text(record)?;
-        if self.needs_rotation(now, raw_file, raw_length, self.text.len() as u64) {
-            self.rotate(now)?;
+        if self.file.as_ref().is_some_and(|file| {
+            now.duration_since(self.started) >= self.limits.segment_age
+                || file.length + self.text.len() as u64 > self.limits.segment_bytes
+        }) {
+            self.finish_segment(true)?;
             pending = self.prepare_text(record)?;
         }
         let text_length = self.text.len() as u64;
-        if raw_length.max(text_length) > self.limits.segment_bytes {
+        if text_length > self.limits.segment_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 tr!(capture.record_too_large),
             ));
         }
-        let has_records = self.has_records();
-        if !has_records {
-            self.started = now;
-        }
-        let incoming = raw_length + text_length;
-        if !has_records
+        if self.file.is_none()
             || now.duration_since(self.checked) >= CHECK_INTERVAL
-            || self.bytes_since_check + incoming >= CHECK_BYTES
+            || self.bytes_since_check + text_length >= CHECK_BYTES
         {
-            self.check_space(incoming, now, probe)?;
+            self.check_space(text_length, now, probe)?;
         }
-        if self.modes.raw {
-            Self::write_file(
-                &mut self.files[raw_file],
-                self.directory,
-                self.segment,
-                raw_file,
-                &record.bytes,
-            )?;
+        if self.file.is_none() {
+            self.file = Some(CaptureFile::create(self.directory, record.time)?);
+            self.started = now;
         }
         let ready = pending
             .as_ref()
             .map_or(self.text.len(), |(offset, _)| *offset);
         if ready != 0 {
-            Self::write_file(
-                &mut self.files[2],
-                self.directory,
-                self.segment,
-                2,
-                &self.text[..ready],
-            )?;
+            self.write_bytes(ready)?;
         }
         self.pending_text = pending.map(|(_, line)| line);
         self.last_write = now;
-        self.bytes_since_check += raw_length + ready as u64;
         Ok(())
     }
 
@@ -509,9 +465,6 @@ impl<'a> CaptureWriter<'a> {
         record: &CaptureRecord,
     ) -> io::Result<Option<(usize, CaptureRecord)>> {
         self.text.clear();
-        if !self.modes.readable {
-            return Ok(None);
-        }
         // Preview without consuming the previous line. Rotation can still put
         // this record in a different file and must then close that line first.
         let mut bytes = record.bytes.as_slice();
@@ -547,8 +500,12 @@ impl<'a> CaptureWriter<'a> {
         Ok(None)
     }
 
-    fn has_records(&self) -> bool {
-        self.pending_text.is_some() || self.files.iter().any(Option::is_some)
+    fn write_bytes(&mut self, length: usize) -> io::Result<()> {
+        let file = self.file.as_mut().expect("record has an active segment");
+        file.output.write_all(&self.text[..length])?;
+        file.length += length as u64;
+        self.bytes_since_check += length as u64;
+        Ok(())
     }
 
     fn flush_pending_text(&mut self) -> io::Result<()> {
@@ -557,14 +514,7 @@ impl<'a> CaptureWriter<'a> {
         };
         self.text.clear();
         encode_line(&mut self.text, record.time, record.direction, &record.bytes)?;
-        self.bytes_since_check += self.text.len() as u64;
-        Self::write_file(
-            &mut self.files[2],
-            self.directory,
-            self.segment,
-            2,
-            &self.text,
-        )
+        self.write_bytes(self.text.len())
     }
 
     fn maintain(
@@ -572,46 +522,22 @@ impl<'a> CaptureWriter<'a> {
         now: Instant,
         probe: &mut impl FnMut(&Path) -> io::Result<u64>,
     ) -> io::Result<()> {
-        if !self.has_records() {
+        if self.file.is_none() {
             return Ok(());
         }
         self.check_space(0, now, probe)?;
         if now.duration_since(self.started) >= self.limits.segment_age {
-            return self.rotate(now);
+            return self.finish_segment(true);
         }
         // A final binary RX byte can look like the start of a UTF-8 character.
         // Do not leave the last read unwritten while the device is idle.
         if now.duration_since(self.last_write) >= CHECK_INTERVAL {
             self.flush_pending_text()?;
         }
-        for file in self.files.iter_mut().flatten() {
+        if let Some(file) = &mut self.file {
             file.output.flush()?;
         }
         Ok(())
-    }
-
-    fn needs_rotation(
-        &self,
-        now: Instant,
-        raw_file: usize,
-        raw_length: u64,
-        text_length: u64,
-    ) -> bool {
-        self.has_records()
-            && (now.duration_since(self.started) >= self.limits.segment_age
-                || self.file_length(raw_file) + raw_length > self.limits.segment_bytes
-                || self.file_length(2) + text_length > self.limits.segment_bytes)
-    }
-
-    fn rotate(&mut self, now: Instant) -> io::Result<()> {
-        self.finish_segment(true)?;
-        self.segment += 1;
-        self.started = now;
-        Ok(())
-    }
-
-    fn file_length(&self, index: usize) -> u64 {
-        self.files[index].as_ref().map_or(0, |file| file.length)
     }
 
     fn check_space(
@@ -634,65 +560,100 @@ impl<'a> CaptureWriter<'a> {
         Ok(())
     }
 
-    fn write_file(
-        file: &mut Option<CaptureFile>,
-        directory: &Path,
-        segment: u64,
-        index: usize,
-        bytes: &[u8],
-    ) -> io::Result<()> {
-        if file.is_none() {
-            let suffix = ["-rx.bin", "-tx.bin", ".log"][index];
-            let name = format!("{segment:06}{suffix}");
-            let temporary = directory.join(format!("{name}.partial"));
-            let output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            *file = Some(CaptureFile {
-                destination: directory.join(name),
-                temporary,
-                output: BufWriter::with_capacity(FILE_BUFFER, output),
-                length: 0,
-            });
-        }
-        let file = file.as_mut().expect("capture file is open");
-        file.output.write_all(bytes)?;
-        file.length += bytes.len() as u64;
-        Ok(())
-    }
-
     fn finish_segment(&mut self, complete: bool) -> io::Result<()> {
-        let mut result = self.flush_pending_text();
-        let complete = complete && result.is_ok();
-        for file in std::mem::take(&mut self.files).into_iter().flatten() {
-            if let Err(err) = file.finish(complete) {
-                if result.is_ok() {
-                    result = Err(err);
-                }
-            }
+        self.flush_pending_text()?;
+        if let Some(file) = self.file.take() {
+            file.finish(complete)?;
         }
-        result
+        Ok(())
     }
 }
 
 struct CaptureFile {
-    destination: PathBuf,
     temporary: PathBuf,
+    stamp: String,
+    suffix: u64,
     output: BufWriter<File>,
     length: u64,
 }
 
 impl CaptureFile {
+    fn filename(stamp: &str, suffix: u64) -> String {
+        if suffix == 0 {
+            format!("{stamp}.log")
+        } else {
+            format!("{stamp}_{suffix}.log")
+        }
+    }
+
+    fn create(directory: &Path, time: DateTime<Local>) -> io::Result<Self> {
+        let stamp = time.format("%Y%m%d_%H%M%S_%3f").to_string();
+        let mut suffix = 0;
+        loop {
+            let destination = directory.join(Self::filename(&stamp, suffix));
+            let temporary = destination.with_extension("log.partial");
+            if !destination.try_exists()? {
+                match File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)
+                {
+                    Ok(file) => {
+                        return Ok(Self {
+                            temporary,
+                            stamp,
+                            suffix,
+                            output: BufWriter::with_capacity(FILE_BUFFER, file),
+                            length: 0,
+                        })
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            suffix += 1;
+        }
+    }
+
     fn finish(mut self, complete: bool) -> io::Result<()> {
         self.output.flush()?;
         self.output.get_ref().sync_all()?;
         drop(self.output);
-        if complete {
-            fs::rename(self.temporary, self.destination)?;
+        if !complete {
+            return Ok(());
         }
-        Ok(())
+        // A new file may have appeared while this segment was being written.
+        loop {
+            let destination = self
+                .temporary
+                .with_file_name(Self::filename(&self.stamp, self.suffix));
+            match publish_log(&self.temporary, &destination) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => self.suffix += 1,
+                result => return result,
+            }
+        }
     }
+}
+
+#[cfg(windows)]
+fn publish_log(temporary: &Path, destination: &Path) -> io::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+
+    let source = HSTRING::from(temporary.as_os_str());
+    let target = HSTRING::from(destination.as_os_str());
+    // MoveFileW never replaces an existing destination.
+    unsafe { MoveFileW(&source, &target) }.map_err(|error| match WIN32_ERROR::from_error(&error) {
+        Some(code) => io::Error::from_raw_os_error(code.0 as i32),
+        None => io::Error::other(error),
+    })
+}
+
+#[cfg(not(windows))]
+fn publish_log(temporary: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(temporary, destination)?;
+    fs::remove_file(temporary)
 }
 
 fn encode_line(

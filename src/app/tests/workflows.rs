@@ -250,10 +250,8 @@ fn spacing_between_controls_in_settings() {
         assert_eq!(scroll.y0 - timestamp.y1, 12.);
         s.click(tr!(settings.capture));
         let ui = &s.screen;
-        let raw = ui.control(tr!(settings.save_raw), 0).bounds().unwrap();
         let log = ui.control(tr!(settings.save_log), 0).bounds().unwrap();
-        assert_eq!(log.y0 - raw.y1, 12.);
-        assert_eq!(raw.height(), timestamp.height());
+        assert!(log.height() >= timestamp.height());
         let size = input_bounds(ui, "64");
         assert_eq!(input_bounds(ui, "30").y0 - size.y1, 12.);
         let path = input_bounds(ui, root.0.join("data").to_str().unwrap());
@@ -473,7 +471,7 @@ fn wide_window_keeps_the_directory_and_actions_in_one_form_column() {
         .bounds()
         .unwrap();
     let browse = screen.control(tr!(settings.browse), 0).bounds().unwrap();
-    let row = screen.control(tr!(settings.save_raw), 0).bounds().unwrap();
+    let row = screen.control(tr!(settings.save_log), 0).bounds().unwrap();
     assert!(folder.width() <= 550., "{folder:?}");
     assert!(row.width() <= 720. && row.x0 <= folder.x0 && browse.x1 <= row.x1);
     assert!(folder.x1 < browse.x0 && folder.y0 < browse.y1 && folder.y1 > browse.y0);
@@ -651,14 +649,14 @@ fn ordered_input_clear_does_not_end_the_paused_format() {
 }
 
 #[test]
-fn settings_change_a_live_session_and_clear_leaves_both_capture_files_intact() {
+fn settings_change_a_live_session_and_clear_leaves_the_capture_log_intact() {
     let root = TestDir::new();
     let records = TestDir::new();
     let mut session = Session::start(&root);
     session.open_capture_page();
     let default = root.0.join("data");
     session.edit(default.to_str().unwrap(), records.0.to_str().unwrap());
-    session.click(tr!(settings.save_raw));
+    session.click(tr!(settings.save_log));
     session.click(&close_settings());
     session.click(tr!(port.open));
     session.wait_for("mock input", |s| s.node("ready").is_some());
@@ -706,9 +704,9 @@ fn settings_change_a_live_session_and_clear_leaves_both_capture_files_intact() {
         .count();
     assert_eq!(zeroes, 2);
     drop(session);
-    let dir = records.only_child();
-    assert_eq!(fs::read(dir.join("000001-rx.bin")).unwrap(), b"ready\n");
-    assert_eq!(fs::read(dir.join("000001-tx.bin")).unwrap(), b"AB\r\n");
+    let saved = records.recorded_bytes();
+    assert_eq!(saved.rx, b"ready\n");
+    assert_eq!(saved.tx, b"AB\r\n");
 }
 
 #[test]
@@ -720,7 +718,7 @@ fn a_bad_directory_is_visible_before_and_after_opening_and_does_not_stop_input()
     session.open_capture_page();
     let default = root.0.join("data");
     session.edit(default.to_str().unwrap(), file.to_str().unwrap());
-    session.click(tr!(settings.save_raw));
+    session.click(tr!(settings.save_log));
     session.wait_for("directory warning", |s| {
         s.node(tr!(directory.is_file)).is_some()
     });
@@ -758,10 +756,7 @@ fn a_bad_directory_is_visible_before_and_after_opening_and_does_not_stop_input()
     });
     drop(session);
     assert_eq!(fs::read(file).unwrap(), b"do not overwrite");
-    assert_eq!(
-        fs::read(records.only_child().join("000001-rx.bin")).unwrap(),
-        b"ready\n"
-    );
+    assert_eq!(records.recorded_bytes().rx, b"ready\n");
 }
 
 #[test]
@@ -901,7 +896,7 @@ impl Session {
             root.0.join("data").to_str().unwrap(),
             records.0.to_str().unwrap(),
         );
-        self.click(tr!(settings.save_raw));
+        self.click(tr!(settings.save_log));
         self.click(&close_settings());
         self.click(tr!(port.open));
         self.wait_for("mock input", |s| s.node("ready").is_some());
@@ -1020,11 +1015,7 @@ fn ordered_input_shortcut_uses_both_options_at_the_keypress() {
                 .any(|n| n.value().is_some_and(|v| v.contains(">>>")))
         });
         drop(s);
-        assert_eq!(
-            fs::read(records.only_child().join("000001-tx.bin")).unwrap(),
-            expected,
-            "{label}"
-        );
+        assert_eq!(records.recorded_bytes().tx, expected, "{label}");
     }
 }
 
@@ -1053,10 +1044,7 @@ fn send_click_and_settings_click_obey_input_order_in_both_directions() {
         );
         drop(s);
         let expected: &[u8] = if send_first { b"41" } else { b"A" };
-        assert_eq!(
-            fs::read(records.only_child().join("000001-tx.bin")).unwrap(),
-            expected
-        );
+        assert_eq!(records.recorded_bytes().tx, expected);
     }
 }
 
@@ -1075,10 +1063,7 @@ fn ordered_input_send_button_includes_the_last_character() {
             .any(|n| n.value().is_some_and(|v| v.contains(">>>")))
     });
     drop(s);
-    assert_eq!(
-        fs::read(records.only_child().join("000001-tx.bin")).unwrap(),
-        b"AT"
-    );
+    assert_eq!(records.recorded_bytes().tx, b"AT");
 }
 
 #[test]
@@ -1205,10 +1190,7 @@ fn shortcut_validates_and_captures_only_hex_entered_before_the_keypress() {
     assert!(session.screen.node("4154F").is_some());
     session.assert_send_enabled(false);
     drop(session);
-    assert_eq!(
-        fs::read(records.only_child().join("000001-tx.bin")).unwrap(),
-        b"AT"
-    );
+    assert_eq!(records.recorded_bytes().tx, b"AT");
 }
 
 fn assert_invalid_limits_not_committed(size: &[&str], duration: &[&str]) {
@@ -1297,7 +1279,7 @@ fn connection_error_expires_on_successful_reconnect() {
     let mut session = Session::start(&root);
     session.open_capture_page();
     session.edit(root.0.join("data").to_str().unwrap(), bad.to_str().unwrap());
-    session.click(tr!(settings.save_raw));
+    session.click(tr!(settings.save_log));
     session.click(&close_settings());
     fs::write(&bad, "test").unwrap();
     session.click(tr!(port.open));
@@ -1329,10 +1311,7 @@ fn connection_error_expires_on_successful_reconnect() {
     );
     let stale_error = has_error(&session.screen);
     drop(session);
-    assert_eq!(
-        fs::read(good.only_child().join("000001-rx.bin")).unwrap(),
-        b"ready\n"
-    );
+    assert_eq!(good.recorded_bytes().rx, b"ready\n");
     assert!(
         !stale_error,
         "previous capture failure still displayed on a working connection"
@@ -1350,7 +1329,7 @@ fn closing_settings_retries_a_recovered_directory_and_persists_it() {
         root.0.join("data").to_str().unwrap(),
         path.to_str().unwrap(),
     );
-    session.click(tr!(settings.save_raw));
+    session.click(tr!(settings.save_log));
     session.wait_for("rejected directory", |s| {
         s.node(tr!(directory.is_file)).is_some()
     });
@@ -1409,7 +1388,7 @@ fn existing_file_does_not_displace_valid_directory_on_restart() {
         root.0.join("data").to_str().unwrap(),
         good.0.to_str().unwrap(),
     );
-    session.click(tr!(settings.save_raw));
+    session.click(tr!(settings.save_log));
     session.click(&close_settings());
     drop(session);
 
@@ -1437,10 +1416,7 @@ fn existing_file_does_not_displace_valid_directory_on_restart() {
         .clone();
     drop(session);
     assert_eq!(saved, good.0.to_str().unwrap());
-    assert_eq!(
-        fs::read(good.only_child().join("000001-rx.bin")).unwrap(),
-        b"ready\n"
-    );
+    assert_eq!(good.recorded_bytes().rx, b"ready\n");
 }
 
 #[test]

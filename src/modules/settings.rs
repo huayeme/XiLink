@@ -377,12 +377,14 @@ fn capture_settings(
         tr!(settings.save_options),
         None,
         |ui, _| {
-            let mut raw = config.get().capture_preferences.raw;
-            if switch_row(ui, theme, tr!(settings.save_raw), None, &mut raw) {
-                config.apply(Change::RecordRaw(raw));
-            }
             let mut readable = config.get().capture_preferences.readable;
-            if switch_row(ui, theme, tr!(settings.save_log), None, &mut readable) {
+            if switch_row(
+                ui,
+                theme,
+                tr!(settings.save_log),
+                Some(tr!(settings.save_log_hint)),
+                &mut readable,
+            ) {
                 config.apply(Change::RecordLog(readable));
             }
         },

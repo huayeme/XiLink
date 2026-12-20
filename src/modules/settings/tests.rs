@@ -13,7 +13,6 @@ impl SettingsModule {
 
 fn state() -> ConfigStore {
     let mut cfg = ConfigStore::default();
-    cfg.apply(Change::RecordRaw(true));
     cfg.apply(Change::SegmentSize(16.try_into().unwrap()));
     cfg
 }
@@ -93,7 +92,7 @@ fn picked_directory_preserves_the_latest_capture_options() {
         });
         assert!(std::time::Instant::now() < deadline);
     }
-    assert!(state.get().capture_preferences.raw && state.get().capture_preferences.readable);
+    assert!(state.get().capture_preferences.readable);
     assert!(events.is_empty());
 }
 
@@ -263,14 +262,14 @@ fn settings_modal_edits_one_configuration_across_all_pages() {
     assert!(cfg.get().serial_preferences.append_crlf);
     frame(&mut cfg, Some(tr!(settings.capture)));
     frame(&mut cfg, Some(tr!(settings.save_log)));
-    assert!(cfg.get().capture_preferences.raw && cfg.get().capture_preferences.readable);
+    assert!(cfg.get().capture_preferences.readable);
     frame(&mut cfg, Some(tr!(settings.restore)));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !cfg.get().capture_preferences.directory.is_empty() {
         frame(&mut cfg, None);
         assert!(std::time::Instant::now() < deadline);
     }
-    assert!(cfg.get().capture_preferences.raw);
+    assert!(cfg.get().capture_preferences.readable);
     assert!(frame(
         &mut cfg,
         Some(&tr!(window.close_panel, title = tr!(settings.title)))

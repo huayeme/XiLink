@@ -15,7 +15,6 @@ pub(crate) enum Change {
     Timestamp(bool),
     AutoScroll(bool),
     AppendCrlf(bool),
-    RecordRaw(bool),
     RecordLog(bool),
     Directory(CheckedDirectory),
     SegmentSize(NonZeroU32),
@@ -120,7 +119,6 @@ impl ConfigStore {
             Change::Timestamp(on) => replace(&mut serial.show_timestamp, on),
             Change::AutoScroll(on) => replace(&mut serial.auto_scroll, on),
             Change::AppendCrlf(on) => replace(&mut serial.append_crlf, on),
-            Change::RecordRaw(on) => replace(&mut capture.raw, on),
             Change::RecordLog(on) => replace(&mut capture.readable, on),
             Change::Directory(directory) => replace(&mut capture.directory, directory.0),
             Change::SegmentSize(size) => replace(&mut capture.segment_size_mib, size.get()),
@@ -166,7 +164,7 @@ mod tests {
     #[test]
     fn resetting_appearance_preserves_unrelated_preferences_and_is_idempotent() {
         let mut store = ConfigStore::default();
-        store.apply(Change::RecordRaw(true));
+        store.apply(Change::RecordLog(true));
         store.apply(Change::SendFormat(DisplayMode::Hex));
         let expected = store.get().clone();
         store.apply(Change::Appearance(Appearance::Dark));

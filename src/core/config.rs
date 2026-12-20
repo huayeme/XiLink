@@ -50,7 +50,6 @@ impl Default for SerialPreferences {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturePreferences {
-    pub raw: bool,
     pub readable: bool,
     pub directory: String,
     pub segment_size_mib: u32,
@@ -60,7 +59,6 @@ pub struct CapturePreferences {
 impl Default for CapturePreferences {
     fn default() -> Self {
         Self {
-            raw: false,
             readable: false,
             directory: String::new(),
             segment_size_mib: 64,
@@ -70,10 +68,6 @@ impl Default for CapturePreferences {
 }
 
 impl CapturePreferences {
-    pub fn enabled(&self) -> bool {
-        self.raw || self.readable
-    }
-
     pub fn prepare_directory(&self) -> io::Result<PathBuf> {
         if self.uses_default_directory() {
             portable_subdirectory(DEFAULT_CAPTURE_DIRECTORY)

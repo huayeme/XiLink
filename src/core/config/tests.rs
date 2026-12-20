@@ -29,7 +29,7 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
     assert_eq!(config.appearance, Appearance::Light);
     assert!(config.drag_transparent_enabled);
     assert_eq!(config.serial_preferences, SerialPreferences::default());
-    assert!(!config.capture_preferences.enabled());
+    assert!(!config.capture_preferences.readable);
     file.save(&config).unwrap();
     config.appearance = Appearance::Dark;
     config.drag_transparent_enabled = false;
@@ -41,7 +41,6 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
         append_crlf: true,
     };
     config.capture_preferences = CapturePreferences {
-        raw: true,
         readable: true,
         directory: tr!(sample.folder).into(),
         segment_size_mib: 32,
@@ -59,7 +58,7 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
 #[test]
 fn zero_rotation_limits_revert_to_safe_defaults_without_losing_other_settings() {
     let mut config = AppConfig::default();
-    config.capture_preferences.raw = true;
+    config.capture_preferences.readable = true;
     config.capture_preferences.segment_size_mib = 0;
     config.capture_preferences.segment_duration_minutes = 0;
     let bytes = serde_json::to_vec(&config).unwrap();
@@ -67,7 +66,7 @@ fn zero_rotation_limits_revert_to_safe_defaults_without_losing_other_settings() 
     assert_eq!(
         fixed.capture_preferences,
         CapturePreferences {
-            raw: true,
+            readable: true,
             segment_size_mib: 64,
             segment_duration_minutes: 30,
             ..Default::default()

@@ -16,6 +16,8 @@ fn cleanup_only_deletes_expired_application_logs() {
         "other.log",
         "XiLink_20250403_121212_123_48.log",
         "000001.log",
+        "20261220_143052_137.log",
+        "20261220_143052_137_1.log",
         "xilink_20250431_121212_123_10.log",
         "xilink_20250403_121212_123_backup.log",
         "xilink_20250403_121212_123_10.log.partial",
