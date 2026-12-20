@@ -1,6 +1,7 @@
 use super::{explicit_path, portable_subdirectory, program_directory, read_portable_file};
 use super::{resolve_portable_path, write_atomic};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -137,7 +138,9 @@ fn from_file(loaded: Result<(AppConfig, ConfigFile), String>) -> (ConfigStore, P
 
 struct ConfigFile {
     path: PathBuf,
-    snapshot: Mutex<Option<Vec<u8>>>,
+    // This window's last successful save (initially its loaded settings).
+    // None means it has never loaded or saved a file.
+    saved_local: Mutex<Option<AppConfig>>,
 }
 
 fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -165,17 +168,12 @@ impl ConfigFile {
                 .map_err(|err| tr!(config.invalid, path = path.display(), error = err))?,
             None => AppConfig::default(),
         };
-        Ok((
-            config,
-            Self {
-                path,
-                snapshot: Mutex::new(current),
-            },
-        ))
+        let saved_local = Mutex::new(current.map(|_| config.clone()));
+        Ok((config, Self { path, saved_local }))
     }
 
     fn save(&self, config: &AppConfig) -> Result<(), String> {
-        let mut snapshot = self.snapshot.lock().map_err(|err| err.to_string())?;
+        let mut saved_local = self.saved_local.lock().map_err(|err| err.to_string())?;
         let lock_path = self.path.with_extension("json.lock");
         let lock_path = resolve_portable_path(&lock_path)
             .map_err(|err| err.to_string())?
@@ -190,36 +188,45 @@ impl ConfigFile {
         lock.lock()
             .map_err(|err| tr!(config.lock_failed, error = err))?;
         let current = read_config(&self.path)?;
-        if current != *snapshot {
-            let valid = current
-                .as_deref()
-                .is_some_and(|bytes| AppConfig::from_saved_json(bytes).is_ok());
-            if !valid {
-                return Err(tr!(config.conflict).to_owned());
+        match current.as_deref() {
+            Some(bytes) => {
+                AppConfig::from_saved_json(bytes).map_err(|_| tr!(config.conflict).to_owned())?;
             }
+            None if saved_local.is_some() => return Err(tr!(config.conflict).to_owned()),
+            None => {}
         }
-        let bytes = config
-            .to_saved_json(current.as_deref())
-            .map_err(|err| tr!(config.serialize_failed, error = err))?;
-        if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(tr!(config.save_too_large).to_owned());
-        }
-        if current.as_deref() != Some(&bytes) {
+        if let Some(bytes) = config
+            .to_saved_json(saved_local.as_ref(), current.as_deref())
+            .map_err(|err| tr!(config.serialize_failed, error = err))?
+        {
+            if bytes.len() as u64 > MAX_CONFIG_BYTES {
+                return Err(tr!(config.save_too_large).to_owned());
+            }
             replace_config(&self.path, &bytes)
                 .map_err(|err| tr!(config.write_failed, error = err))?;
         }
-        *snapshot = Some(bytes);
+        // Never adopt other windows' settings as the baseline for local edits.
+        *saved_local = Some(config.clone());
         Ok(())
     }
 }
 
 impl AppConfig {
-    fn to_saved_json(&self, snapshot: Option<&[u8]>) -> serde_json::Result<Vec<u8>> {
-        let mut current = serde_json::to_value(self)?;
-        if let Some(bytes) = snapshot {
-            preserve_unknown_fields(&mut current, serde_json::from_slice(bytes)?);
+    fn to_saved_json(
+        &self,
+        saved_local: Option<&Self>,
+        current: Option<&[u8]>,
+    ) -> serde_json::Result<Option<Vec<u8>>> {
+        let local = serde_json::to_value(self)?;
+        let Some(bytes) = current else {
+            return serde_json::to_vec_pretty(&local).map(Some);
+        };
+        let before = serde_json::to_value(saved_local.unwrap_or(&Self::default()))?;
+        let mut disk = serde_json::from_slice(bytes)?;
+        if !merge_edits(&mut disk, &before, &local) {
+            return Ok(None);
         }
-        serde_json::to_vec_pretty(&current)
+        serde_json::to_vec_pretty(&disk).map(Some)
     }
 
     fn from_saved_json(content: &[u8]) -> serde_json::Result<Self> {
@@ -235,16 +242,22 @@ impl AppConfig {
     }
 }
 
-fn preserve_unknown_fields(current: &mut serde_json::Value, saved: serde_json::Value) {
-    use serde_json::Value;
-    if let (Value::Object(current), Value::Object(saved)) = (current, saved) {
-        for (key, value) in saved {
-            if let Some(field) = current.get_mut(&key) {
-                preserve_unknown_fields(field, value);
-            } else {
-                current.insert(key, value);
+// Walk local fields only. Unchanged siblings and unknown keys stay on disk.
+fn merge_edits(disk: &mut Value, before: &Value, local: &Value) -> bool {
+    if let (Value::Object(target), Value::Object(fields)) = (&mut *disk, local) {
+        let mut changed = false;
+        for (key, value) in fields {
+            if &before[key] != value {
+                let field = target.entry(key).or_insert(Value::Null);
+                changed |= merge_edits(field, &before[key], value);
             }
         }
+        changed
+    } else if disk != local {
+        disk.clone_from(local);
+        true
+    } else {
+        false
     }
 }
 

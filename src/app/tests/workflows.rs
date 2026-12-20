@@ -721,6 +721,42 @@ fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
 }
 
 #[test]
+fn two_windows_save_independent_preferences_before_exit_and_on_close() {
+    let root = TestDir::new();
+    let path = root.0.join("xilink.json");
+    let mut a = Session::start(&root);
+    let mut b = Session::start(&root);
+    a.click(tr!(settings.append_crlf));
+    a.wait_for("first window save", |_| {
+        saved_config(&path).is_some_and(|c| c.serial_preferences.append_crlf)
+    });
+    b.click(tr!(settings.timestamp));
+    b.wait_for("second window save", |_| {
+        saved_config(&path).is_some_and(|c| c.serial_preferences.show_timestamp)
+    });
+    let mut expected = SerialPreferences {
+        append_crlf: true,
+        show_timestamp: true,
+        ..Default::default()
+    };
+    assert_eq!(saved_config(&path).unwrap().serial_preferences, expected);
+    a.render(vec![]);
+    a.assert_preferences(SerialPreferences {
+        append_crlf: true,
+        ..Default::default()
+    });
+    b.assert_preferences(SerialPreferences {
+        show_timestamp: true,
+        ..Default::default()
+    });
+    a.click(tr!(settings.auto_scroll));
+    drop(a);
+    drop(b);
+    expected.auto_scroll = false;
+    Session::start(&root).assert_preferences(expected);
+}
+
+#[test]
 fn paused_controls_describe_the_frozen_records_until_resume() {
     let root = TestDir::new();
     let mut session = Session::start(&root);

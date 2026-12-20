@@ -93,9 +93,9 @@ cargo test --locked --workspace picking_the_same_directory
 
 退出前先完成编辑，再让保存模块独立检查最后一次变化。已有写入先完成，必要时再写最新快照。退出保存共用 2 秒期限，超时不再启动并发写入。分别模拟旧写入成功、失败和卡住。[`exit_serializes_older`](../src/core/config/save/tests.rs) · [`exit_timeout_never`](../src/core/config/save/tests.rs)
 
-### 15　配置损坏、文件锁冲突与外部修改 · 取舍
+### 15　多开时改了时间戳，另一个窗口保存的追加 CRLF 却丢了 · 修复
 
-多个窗口依次取得文件锁。写入时读取磁盘上的最新配置，保留未知字段，已知设置以最后一次保存为准。原文件损坏或被移走时停止写入。用独立临时目录测试锁释放后继续保存、两个窗口交替保存和原文件保护。[`load_error_allows`](../src/app/tests.rs) · [`lock_contention`](../src/core/config/tests.rs)
+文件锁只能让写入排队。取得锁后，读取最新文件，逐项合入本窗口相对上次成功保存的改动。首次保存以启动时的配置为准。只在成功后更新本窗口的比较基准，不能把其他窗口的值带进来，否则下次保存又会覆盖它们。同一项以最后一次成功保存为准。保留未知字段，原文件损坏或被移走时停止写入。复查两个窗口运行中交替修改、失败重试和退出补写。[`two_windows_save`](../src/app/tests/workflows.rs) · [`file_safety_windows_merge`](../src/core/config/tests.rs) · [`load_error_allows`](../src/app/tests.rs)
 
 ## 通知与状态栏
 

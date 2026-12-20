@@ -103,12 +103,13 @@ fn file_safety_damaged_and_oversized_files_are_rejected_without_overwrite() {
 }
 
 #[test]
-fn file_safety_last_window_save_wins_and_keeps_latest_unknown_fields() {
+fn file_safety_windows_merge_only_their_edits_and_keep_unknown_fields() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
     let (mut a, first) = ConfigFile::open_at(path.clone()).unwrap();
     let (mut b, second) = ConfigFile::open_at(path.clone()).unwrap();
     a.runtime_log_enabled = true;
+    a.serial_preferences.show_timestamp = true;
     first.save(&a).unwrap();
     let mut json = serde_json::to_value(&a).unwrap();
     json["extra"] = serde_json::json!(42);
@@ -116,30 +117,102 @@ fn file_safety_last_window_save_wins_and_keeps_latest_unknown_fields() {
     fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     b.serial_preferences.append_crlf = true;
     second.save(&b).unwrap();
-    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, b);
+    let mut expected = a.clone();
+    expected.serial_preferences.append_crlf = true;
+    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, expected);
     a.drag_transparent_enabled = false;
     first.save(&a).unwrap();
-    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, a);
+    expected.drag_transparent_enabled = false;
+    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, expected);
+    b.appearance = Appearance::Dark;
+    second.save(&b).unwrap();
+    expected.appearance = Appearance::Dark;
+    assert_eq!(ConfigFile::open_at(path.clone()).unwrap().0, expected);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(saved["extra"], 42);
     assert_eq!(saved["serial_preferences"]["new"], "keep");
 }
 
 #[test]
+fn file_safety_last_successful_save_wins_only_for_the_same_setting() {
+    let root = protected_directory();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut a, first) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut b, second) = ConfigFile::open_at(path.clone()).unwrap();
+    a.capture_preferences.segment_size_mib = 12;
+    first.save(&a).unwrap();
+    b.capture_preferences.segment_size_mib = 25;
+    second.save(&b).unwrap();
+    let saved = root.snapshot();
+    first.save(&a).unwrap();
+    assert_eq!(root.snapshot(), saved);
+    a.capture_preferences.segment_duration_minutes = 5;
+    first.save(&a).unwrap();
+    let current = ConfigFile::open_at(path.clone()).unwrap().0;
+    assert_eq!(current.capture_preferences.segment_size_mib, 25);
+    assert_eq!(current.capture_preferences.segment_duration_minutes, 5);
+    a.capture_preferences.segment_size_mib = 64;
+    first.save(&a).unwrap();
+    assert_eq!(ConfigFile::open_at(path).unwrap().0, a);
+}
+
+#[test]
+fn file_safety_matching_edits_skip_rewrite_and_still_allow_reverting() {
+    let root = TestDir::new();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut a, first) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut b, second) = ConfigFile::open_at(path.clone()).unwrap();
+    a.serial_preferences.append_crlf = true;
+    first.save(&a).unwrap();
+    let saved = root.snapshot();
+    b.serial_preferences.append_crlf = true;
+    second.save(&b).unwrap();
+    assert_eq!(root.snapshot(), saved);
+    b.serial_preferences.append_crlf = false;
+    second.save(&b).unwrap();
+    assert_eq!(ConfigFile::open_at(path).unwrap().0, b);
+}
+
+#[test]
+fn file_safety_retry_keeps_unsaved_changes_and_other_windows_edits() {
+    let root = protected_directory();
+    let path = root.0.join(CONFIG_FILE);
+    let (mut a, first) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut b, second) = ConfigFile::open_at(path.clone()).unwrap();
+    a.serial_preferences.send_format = DisplayMode::Hex;
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, b"{broken").unwrap();
+    assert_eq!(first.save(&a).unwrap_err(), tr!(config.conflict));
+    fs::write(&path, original).unwrap();
+    b.serial_preferences.receive_format = DisplayMode::Hex;
+    second.save(&b).unwrap();
+    a.appearance = Appearance::Dark;
+    first.save(&a).unwrap();
+    let mut expected = a;
+    expected.serial_preferences.receive_format = DisplayMode::Hex;
+    assert_eq!(ConfigFile::open_at(path).unwrap().0, expected);
+}
+
+#[test]
 fn file_safety_lock_contention_waits_for_the_previous_save() {
     let dir = TestDir::new();
     let path = dir.0.join(CONFIG_FILE);
-    let (config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    config.serial_preferences.append_crlf = true;
     let lock = File::create(path.with_extension("json.lock")).unwrap();
     lock.try_lock().unwrap();
     let (tx, rx) = flume::bounded(1);
     let worker = std::thread::spawn(move || tx.send(file.save(&config)).unwrap());
     let premature = rx.recv_timeout(std::time::Duration::from_millis(60));
+    let mut previous = AppConfig::default();
+    previous.serial_preferences.auto_scroll = false;
+    fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
     drop(lock);
     worker.join().unwrap();
     assert_eq!(premature, Err(flume::RecvTimeoutError::Timeout));
     rx.recv().unwrap().unwrap();
-    assert!(path.is_file());
+    previous.serial_preferences.append_crlf = true;
+    assert_eq!(ConfigFile::open_at(path).unwrap().0, previous);
 }
 
 #[test]
