@@ -133,7 +133,7 @@ fn ctrl_enter_sends_the_draft_at_the_keypress_and_keeps_later_edits() {
             draft: Draft::with_text(initial.into()),
             ..Default::default()
         };
-        let mut prefs = SerialPreferences {
+        let prefs = SerialPreferences {
             append_crlf: true,
             ..Default::default()
         };
@@ -151,10 +151,8 @@ fn ctrl_enter_sends_the_draft_at_the_keypress_and_keeps_later_edits() {
         );
         assert!(requests.is_empty());
         assert_eq!(t.draft.text(), remaining);
-        assert!(t.draft.interrupted(prefs).is_some());
-        t.draft.replace_draft(String::new());
-        t.draft.restore_draft(&mut prefs);
-        assert_eq!(t.draft.text(), sent);
+        assert!(t.draft.interrupted().is_some());
+        assert_eq!(t.draft.text(), remaining);
     }
 }
 
@@ -276,7 +274,7 @@ fn send_button_rejects_invalid_input_and_blocks_duplicates_until_drained() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests.try_recv().unwrap().bytes, [10, 255]);
     events.control(BackgroundEvent::SendDrained);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     press(&mut t);
     assert_eq!(requests.try_recv().unwrap().bytes, [10, 255]);
 }
@@ -292,7 +290,7 @@ fn receive_and_send_format_controls_change_only_their_own_bytes() {
         ..Default::default()
     };
     events.data(CaptureDirection::Rx, Local::now(), b"OK", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     let theme = ThemeConfig::default();
     let mut rx = TestUi::new();
@@ -321,7 +319,7 @@ fn receive_and_send_format_controls_change_only_their_own_bytes() {
     send(&mut t, Some(tr!(draft.send)));
     assert_eq!(requests.try_recv().unwrap().bytes, b"41");
     events.control(BackgroundEvent::SendDrained);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     receive(&mut t, Some(tr!(settings.utf8)));
     send(&mut t, Some(tr!(settings.hex)));
     send(&mut t, Some(tr!(draft.send)));
@@ -341,7 +339,7 @@ fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
     };
     let theme = ThemeConfig::default();
     let mut frame = |t: &mut Terminal, tool: Option<&str>| {
-        t.handle_background_events(&app, Default::default());
+        t.handle_background_events(&app);
         t.records.refresh_rx_display(Default::default());
         let input = tool.map(|name| screen.click(name)).into_iter().collect();
         screen.frame(input, |ui| {
@@ -400,7 +398,7 @@ fn open_button_starts_the_worker_and_receives_from_the_selected_device() {
     screen.frame(vec![], &mut frame);
     screen.frame(vec![screen.click(tr!(port.open))], frame);
     assert!(t.is_connecting());
-    t.on_exit(&app, Default::default());
+    t.on_exit(&app);
     assert!(
         matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: false }) if text.contains("mock"))
     );
@@ -422,7 +420,7 @@ fn auto_scroll_switch_holds_visible_rows_then_jumps_to_the_latest_record() {
     let mut layout = Terminal::layout();
     let mut screen = TestUi::new();
     let mut frame = |screen: &mut TestUi, input| {
-        t.handle_background_events(&app, Default::default());
+        t.handle_background_events(&app);
         screen.frame(input, |ui| {
             theme.apply(ui);
             crate::modules::serial_controls(&mut config, |prefs, capture| {
@@ -479,7 +477,7 @@ fn auto_scroll_off_keeps_the_view_on_retained_rows_after_eviction() {
             );
         }
         prefs.auto_scroll = follow;
-        t.handle_background_events(&app, prefs);
+        t.handle_background_events(&app);
         t.records.refresh_rx_display(prefs);
         screen.frame(vec![], |ui| {
             theme.apply(ui);
@@ -527,14 +525,14 @@ fn deleting_draft_text_does_not_change_an_in_flight_send() {
     assert_eq!(prefs.send_format, DisplayMode::Hex);
     assert!(prefs.append_crlf && t.draft.send_pending());
     assert_eq!(requests.try_recv().unwrap().bytes, [1, 255, 13, 10]);
-    assert!(t.draft.interrupted(prefs).is_some());
-    t.draft.restore_draft(&mut prefs);
-    assert_eq!(t.draft.text(), "01 FF");
+    assert!(t.draft.interrupted().is_some());
+    assert_eq!(t.draft.text(), "");
+    assert!(!t.draft.send_pending());
     assert!(requests.is_empty());
 }
 
 #[test]
-fn restore_button_requires_an_empty_editor_and_recovers_the_interrupted_send() {
+fn interruption_keeps_current_input_and_settings_without_adding_actions() {
     let (app, _notices) = crate::core::events::record_notices();
     let (bg_tx, requests) = flume::bounded(1);
     let (events, rx) = serial::event_channel(Wake::default());
@@ -543,39 +541,37 @@ fn restore_button_requires_an_empty_editor_and_recovers_the_interrupted_send() {
         draft: Draft::with_text("01 FF".into()),
         ..Default::default()
     };
-    let mut prefs = SerialPreferences {
+    let mut prefs = SerialPreferences::default();
+    let theme = ThemeConfig::default();
+    let mut screen = TestUi::new();
+    let mut buttons = |t: &mut Terminal, prefs: &mut SerialPreferences| {
+        screen.frame(vec![], |ui| {
+            theme.apply(ui);
+            t.draft.show(&t.connection, ui, &theme, &app, prefs);
+        });
+        screen
+            .nodes()
+            .filter(|n| n.role() == egui::accesskit::Role::Button)
+            .count()
+    };
+    let initial = buttons(&mut t, &mut prefs);
+    let sent = SerialPreferences {
         send_format: DisplayMode::Hex,
         append_crlf: true,
         ..Default::default()
     };
-    t.draft.send_data(&t.connection, &app, prefs);
+    t.draft.send_data(&t.connection, &app, sent);
     assert_eq!(requests.try_recv().unwrap().bytes, [1, 255, 13, 10]);
     t.draft.replace_draft("next".into());
-    prefs.send_format = DisplayMode::Ascii;
-    prefs.append_crlf = false;
     events.control(BackgroundEvent::Closed(None));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
 
-    let theme = ThemeConfig::default();
-    let mut screen = TestUi::new();
-    screen.use_app_font();
-    screen.resize(egui::vec2(460., 160.));
-    let mut frame = |ui: &mut egui::Ui| {
-        theme.apply(ui);
-        t.draft.show(&t.connection, ui, &theme, &app, &mut prefs);
-    };
-    screen.frame(vec![], &mut frame);
-    assert!(screen.node(tr!(draft.restore)).unwrap().is_disabled());
-    let restore = screen.node(tr!(draft.restore)).unwrap().bounds().unwrap();
-    let utf8 = screen.control(tr!(settings.utf8), 0).bounds().unwrap();
-    assert!(restore.x1 <= utf8.x0, "{restore:?} {utf8:?}");
-    screen.frame(vec![screen.replace("next", "")], &mut frame);
-    assert!(!screen.node(tr!(draft.restore)).unwrap().is_disabled());
-    screen.frame(vec![screen.click(tr!(draft.restore))], frame);
-    assert_eq!(t.draft.text(), "01 FF");
-    assert_eq!(prefs.send_format, DisplayMode::Hex);
-    assert!(prefs.append_crlf);
-    assert!(!t.draft.has_recoverable_draft());
+    assert_eq!(buttons(&mut t, &mut prefs), initial);
+    assert_eq!(t.draft.text(), "next");
+    t.draft.replace_draft(String::new());
+    assert_eq!(buttons(&mut t, &mut prefs), initial);
+    assert_eq!(t.draft.text(), "");
+    assert_eq!(prefs, SerialPreferences::default());
     assert!(requests.is_empty());
 }
 
@@ -704,7 +700,7 @@ fn timestamp_switch_updates_existing_records_without_new_input() {
     };
     let now = Local::now();
     events.data(CaptureDirection::Rx, now, b"OK\n", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     let mut screen = TestUi::new();
     let theme = ThemeConfig::default();

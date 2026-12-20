@@ -85,7 +85,7 @@ fn transparent_frame_keeps_receiving_and_restores_the_latest_display() {
                 ..Default::default()
             },
             |ui| {
-                term.handle_background_events(&app_tx, Default::default());
+                term.handle_background_events(&app_tx);
                 theme.apply(ui);
                 ui.set_opacity(opacity);
                 term.show_content(
@@ -128,7 +128,7 @@ fn batches_preserve_read_boundaries_pause_and_clear() {
     }
     sender.data(CaptureDirection::Tx, now, &[0xc0], Some((2, false)));
     sender.data(CaptureDirection::Tx, now, &[0xff], Some((2, true)));
-    terminal.handle_background_events(&app_tx, Default::default());
+    terminal.handle_background_events(&app_tx);
     terminal.records.refresh_rx_display(prefs);
     assert_eq!(terminal.records.omitted().0, 0);
     assert_eq!(terminal.records.totals(), (2000, 2));
@@ -137,7 +137,7 @@ fn batches_preserve_read_boundaries_pause_and_clear() {
     assert_eq!(terminal.records.lines()[1000].text(), ">>> C0 FF");
     terminal.records.set_paused(true, prefs);
     sender.data(CaptureDirection::Rx, now, &[0x99], None);
-    terminal.handle_background_events(&app_tx, Default::default());
+    terminal.handle_background_events(&app_tx);
     terminal.records.refresh_rx_display(prefs);
     assert_eq!(terminal.records.lines().len(), 1001);
     terminal.records.set_paused(false, prefs);
@@ -162,12 +162,12 @@ fn overloaded_queue_reports_exact_gap_then_recovers() {
         &[0x01, 0x02],
         Some((1, true)),
     );
-    terminal.handle_background_events(&app_tx, Default::default());
+    terminal.handle_background_events(&app_tx);
     assert_eq!(terminal.records.totals().0, 300 * 1024);
     assert_eq!(terminal.records.omitted().0, 44 * 1024);
     assert_eq!(terminal.records.omitted().1, 2);
     sender.data(CaptureDirection::Rx, Local::now(), b"ok", None);
-    terminal.handle_background_events(&app_tx, Default::default());
+    terminal.handle_background_events(&app_tx);
     terminal.records.refresh_rx_display(Default::default());
     assert_eq!(terminal.records.lines().last().unwrap().text(), "ok");
     assert_eq!(terminal.records.totals().0, 300 * 1024 + 2);
@@ -187,7 +187,7 @@ fn clearing_after_overload_resets_both_omission_counters() {
     }
     events.data(CaptureDirection::Rx, now, b"ab", None);
     events.data(CaptureDirection::Tx, now, b"c", Some((1, true)));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert_eq!(t.records.omitted(), (2, 1));
     t.records.clear_records();
     assert_eq!(t.records.omitted(), (0, 0));

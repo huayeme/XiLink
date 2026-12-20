@@ -99,7 +99,7 @@ impl Terminal {
         });
         assert!(self.is_connecting());
         self.connection.shutdown();
-        self.handle_background_events(app, Default::default());
+        self.handle_background_events(app);
         assert_eq!(self.connection.state(), ConnectionState::Closed);
         assert_eq!(self.records.totals().0 - before, input.len() as u64);
         assert!(self.capture_error().is_none());
@@ -160,7 +160,7 @@ fn duplex_partial_writes_and_transient_reads_drain_in_order() {
         None
     );
     session.unwrap().finish();
-    terminal.handle_background_events(&app, prefs);
+    terminal.handle_background_events(&app);
     assert!(notices.is_empty());
     assert_eq!(port.tx, expected);
     assert_eq!(progress.accepted(), expected.len());
@@ -181,15 +181,13 @@ fn interrupted_send_reports_exact_progress_and_preserves_the_new_draft() {
         draft: Draft::with_text("01 02 FF".into()),
         ..Default::default()
     };
-    let mut prefs = SerialPreferences {
+    let prefs = SerialPreferences {
         send_format: DisplayMode::Hex,
         append_crlf: true,
         ..Default::default()
     };
     terminal.draft.send_data(&terminal.connection, &app, prefs);
     terminal.draft.replace_draft("next".into());
-    prefs.send_format = DisplayMode::Ascii;
-    prefs.append_crlf = false;
     let port = Port {
         writes: [Ok(2), Err(ErrorKind::BrokenPipe.into())].into(),
         ..Default::default()
@@ -203,18 +201,12 @@ fn interrupted_send_reports_exact_progress_and_preserves_the_new_draft() {
         &AtomicBool::new(false),
         3,
     );
-    terminal.handle_background_events(&app, prefs);
+    terminal.handle_background_events(&app);
     assert_eq!(terminal.connection.state(), ConnectionState::Closed);
     assert_eq!(terminal.records.totals().1, 2);
     assert!(notices.try_iter().any(|event| matches!(event, crate::core::events::Notice {text, is_error: true} if text.contains("2/5") && text.contains(&tr!(serial.write_failed, error = io::Error::from(ErrorKind::BrokenPipe))))));
-    terminal.draft.restore_draft(&mut prefs);
     assert_eq!(terminal.draft.text(), "next");
-    terminal.draft.replace_draft(String::new());
-    terminal.draft.restore_draft(&mut prefs);
-    assert_eq!(terminal.draft.text(), "01 02 FF");
-    assert_eq!(prefs.send_format, DisplayMode::Hex);
-    assert!(prefs.append_crlf);
-    assert!(!terminal.draft.has_recoverable_draft());
+    assert!(!terminal.draft.send_pending());
 }
 
 #[test]
@@ -495,7 +487,7 @@ fn pausing_and_clearing_the_display_never_truncates_capture() {
         b"before",
         None
     ));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     assert!(t.records.lines().is_empty());
     assert_eq!(t.records.totals().0, 6);
@@ -508,7 +500,7 @@ fn pausing_and_clearing_the_display_never_truncates_capture() {
         b"after",
         None
     ));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     assert_eq!(t.records.lines()[0].text(), "after");
     assert_eq!(t.records.totals().0, 5);
@@ -536,7 +528,7 @@ impl Terminal {
         let deadline = Instant::now() + Duration::from_secs(3);
         while self.records.totals().0 < expected {
             assert!(Instant::now() < deadline, "mock input was not received");
-            self.handle_background_events(app, Default::default());
+            self.handle_background_events(app);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(self.is_open());
@@ -572,13 +564,13 @@ fn previous_capture_failure_after_reconnect_is_announced_once() {
         .join()
         .unwrap();
     for _ in 0..2 {
-        terminal.handle_background_events(&app, Default::default());
+        terminal.handle_background_events(&app);
     }
     assert!(terminal.is_open());
     assert!(terminal.capture_error().is_none());
     assert!(terminal.connection.finishing.is_empty());
     assert_eq!(terminal.status_bar_hint().1, tr!(status.recording));
-    terminal.on_exit(&app, Default::default());
+    terminal.on_exit(&app);
     assert_eq!(root.recorded_bytes().rx, b"new");
     let failures: Vec<_> = notices.try_iter().filter(|n| n.is_error).collect();
     assert_eq!(failures.len(), 1);
@@ -643,11 +635,11 @@ fn a_failure_seen_between_poll_and_reconnect_is_not_reported_twice() {
         ..Default::default()
     };
     let failure = terminal.connection.mock_recording();
-    terminal.handle_background_events(&app, Default::default());
+    terminal.handle_background_events(&app);
     failure("finalization failed");
     let visible = terminal.capture_error().is_some();
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
-    terminal.on_exit(&app, Default::default());
+    terminal.on_exit(&app);
     let notifications = notices
         .try_iter()
         .filter(|n| n.is_error && n.text.contains("finalization failed"))
@@ -660,10 +652,10 @@ fn a_delivered_failure_is_not_replayed_when_the_worker_retires() {
     let (app, notices) = crate::core::events::record_notices();
     let mut terminal = Terminal::default();
     terminal.mock_capture_failure("write failed");
-    terminal.handle_background_events(&app, Default::default());
+    terminal.handle_background_events(&app);
     assert!(terminal.capture_error().is_some());
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
-    terminal.on_exit(&app, Default::default());
+    terminal.on_exit(&app);
     assert!(terminal.capture_error().is_none());
     assert!(!notices.try_iter().any(|notice| notice.is_error));
 }

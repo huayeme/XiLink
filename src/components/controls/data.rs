@@ -29,19 +29,6 @@ impl DataHeader {
         show(&mut tools);
     }
 
-    pub fn accessory(&self, ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
-        if self.hint.is_positive() {
-            let mut slot = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("header-accessory")
-                    .max_rect(self.hint)
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            slot.shrink_clip_rect(self.hint);
-            show(&mut slot);
-        }
-    }
-
     pub fn show_error(&self, ui: &mut Ui, t: &ThemeConfig, error: &str) {
         validation_hint(ui, t, self.hint, error);
     }
@@ -53,7 +40,6 @@ pub fn data_header(
     icon: Icon,
     (title, short): (&str, &str),
     tool_count: usize,
-    accessory: Option<&super::Button<'_>>,
     selector: impl FnOnce(&mut Ui),
 ) -> DataHeader {
     let height = field_height(ui, t);
@@ -80,8 +66,7 @@ pub fn data_header(
             .max_rect(left)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let reserve = accessory.map_or(0., |button| button.width(ui) + ui.spacing().item_spacing.x);
-    compact_heading(&mut label, t, left.width() - reserve, icon, title, short);
+    compact_heading(&mut label, t, left.width(), icon, title, short);
     divider(ui, t);
     DataHeader {
         actions,

@@ -32,7 +32,7 @@ fn live_preferences_reformat_history_respect_pause_and_change_the_next_send() {
     };
     let now = Local::now();
     events.data(CaptureDirection::Rx, now, b"OK", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     assert_eq!(t.records.lines()[0].text(), "OK");
     let prefs = SerialPreferences {
@@ -85,7 +85,7 @@ fn port_scans_preserve_user_choice_and_never_switch_a_live_connection() {
     let (events, rx) = serial::event_channel(Wake::default());
     t.connection = Connection::mock(ConnectionState::Open, rx, None);
     events.control(BackgroundEvent::Closed(None));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert!(t.selected_port.is_empty());
     scan(&mut t, true, &["COM5"]);
     assert!(t.selected_port.is_empty());
@@ -125,18 +125,18 @@ fn open_close_and_reopen_never_join_records_from_different_sessions() {
     assert!(t.is_connecting());
     events.control(BackgroundEvent::Opened("COM3".into()));
     events.data(CaptureDirection::Rx, Local::now(), b"first", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert!(t.is_open());
     t.toggle_port(&app, ctx.clone(), &Default::default());
     t.toggle_port(&app, ctx, &Default::default());
     assert!(t.connection.close_requested());
     assert!(t.is_closing());
     events.control(BackgroundEvent::Closed(None));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert_eq!(t.connection.state(), ConnectionState::Closed);
     events.control(BackgroundEvent::Opened("COM4".into()));
     events.data(CaptureDirection::Rx, Local::now(), b"second", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     assert_eq!(
         t.records
@@ -147,7 +147,7 @@ fn open_close_and_reopen_never_join_records_from_different_sessions() {
         ["first", "second"]
     );
     drop(events);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert_eq!(t.connection.state(), ConnectionState::Closed);
 }
 
@@ -175,7 +175,7 @@ fn full_and_disconnected_send_queues_do_not_lose_or_lock_the_draft() {
 }
 
 #[test]
-fn unchanged_unconfirmed_draft_is_reported_without_duplication() {
+fn interrupted_send_reports_progress_and_keeps_the_input() {
     let (app, notices) = crate::core::events::record_notices();
     let (bg_tx, _rx) = flume::bounded(1);
     let (events, rx) = serial::event_channel(Wake::default());
@@ -186,9 +186,8 @@ fn unchanged_unconfirmed_draft_is_reported_without_duplication() {
     };
     t.draft.send_data(&t.connection, &app, Default::default());
     events.control(BackgroundEvent::Closed(None));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert_eq!(t.draft.text(), "AT");
-    assert!(!t.draft.has_recoverable_draft());
     assert!(!t.draft.send_pending());
     assert!(
         matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: true }) if text.contains("0/2"))
@@ -258,7 +257,7 @@ fn a_capture_error_is_not_replaced_by_a_late_open_notice() {
     };
     t.connection.mock_recording()("directory unavailable");
     events.control(BackgroundEvent::Opened("mock".into()));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert!(t.is_open());
     assert!(notices.is_empty());
     assert_eq!(
@@ -297,7 +296,7 @@ fn status_distinguishes_open_capture_and_capture_failure_after_disconnect() {
         matches!(t.status_bar_hint(),(Status::Active, message) if message == tr!(status.recording))
     );
     fail("failure");
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert!(
         matches!(t.status_bar_hint(),(Status::Error, message) if message == tr!(status.failed))
     );
@@ -318,14 +317,14 @@ fn late_capture_failure_only_belongs_to_the_connection_that_started_it() {
     let old = terminal.connection.mock_recording();
     let current = terminal.connection.mock_recording();
     old("previous");
-    terminal.handle_background_events(&app, Default::default());
+    terminal.handle_background_events(&app);
     assert!(terminal.capture_error().is_none());
     assert!(matches!(
         terminal.status_bar_hint(),
         (Status::Active, tr!(status.recording))
     ));
     current("current");
-    terminal.handle_background_events(&app, Default::default());
+    terminal.handle_background_events(&app);
     assert_eq!(
         terminal.capture_error().map(AsRef::as_ref),
         Some(tr!(capture.stopped, reason = "current").as_str())

@@ -135,11 +135,11 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 23　断线时旧草稿覆盖了正在输入的新指令 · 防回归
 
-发送请求保留当时的内容、格式、追加 CRLF 选项和进度，由 `Draft` 处理恢复。发送 A 后输入 B，再模拟断线。确认 B 仍保留，中断进度准确，清空编辑器后才能恢复 A，避免未经确认自动重发。[`interrupted_send_reports`](../src/modules/terminal/serial/tests.rs) · [`restore_button_requires`](../src/modules/terminal/tests/interactions.rs)
+发送时按当前格式生成待发字节，编辑器只跟踪发送进度和总字节数。发送 A 后改写为 B 或清空输入，再模拟断线。检查中断提示中的字节数，确认输入框和发送设置保持用户最后的选择，且没有自动重发。[`interrupted_send_reports`](../src/modules/terminal/serial/tests.rs) · [`interruption_keeps_current_input`](../src/modules/terminal/tests/interactions.rs)
 
 ### 24　换了发送格式，按钮仍按旧规则判断 · 防回归
 
-文本和发送格式都会影响校验结果。分别在 UTF-8、HEX 下修改、恢复同一草稿，检查提示和实际发送字节。负载上限为 256 KiB，不含自动追加的 CRLF。HEX 输入文本另限 1 MiB。边界要测恰好达到上限、多一个字节、改短后恢复。[`draft_validation_tracks`](../src/modules/terminal/draft.rs) · [`one_byte_over_the_utf8`](../src/app/tests/workflows.rs)
+文本和发送格式都会影响校验结果。修改输入内容并切换 UTF-8 和 HEX，检查提示和实际发送字节。负载上限为 256 KiB，不含自动追加的 CRLF。HEX 输入文本另限 1 MiB。边界要测恰好达到上限、多一个字节、改短后恢复。[`draft_validation_tracks`](../src/modules/terminal/draft.rs) · [`one_byte_over_the_utf8`](../src/app/tests/workflows.rs)
 
 ### 25　输入法候选字或重复按键触发发送 · 防回归
 

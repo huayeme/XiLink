@@ -223,7 +223,7 @@ impl Terminal {
         }
     }
 
-    pub fn handle_background_events(&mut self, app_tx: &Notices, prefs: SerialPreferences) {
+    pub fn handle_background_events(&mut self, app_tx: &Notices) {
         self.connection.poll(app_tx, |event, previous| match event {
             BackgroundEvent::Opened(_) => {}
             BackgroundEvent::Data {
@@ -245,7 +245,7 @@ impl Terminal {
                 if !self.available_ports.contains(&self.selected_port) {
                     self.selected_port.clear();
                 }
-                let interrupted = self.draft.interrupted(prefs);
+                let interrupted = self.draft.interrupted();
                 match (error, interrupted) {
                     (Some(error), Some(draft)) => app_tx.error(format!("{error}\n{draft}")),
                     (Some(error), None) | (None, Some(error)) => app_tx.error(error),
@@ -280,9 +280,9 @@ impl Terminal {
         }
     }
 
-    pub fn on_exit(&mut self, app_tx: &Notices, prefs: SerialPreferences) {
+    pub fn on_exit(&mut self, app_tx: &Notices) {
         self.connection.shutdown();
-        self.handle_background_events(app_tx, prefs);
+        self.handle_background_events(app_tx);
         if self.connection.state() != ConnectionState::Closed && self.draft.send_pending() {
             tracing::warn!(target: "serial", "{}", tr!(serial.undrained_exit));
         }

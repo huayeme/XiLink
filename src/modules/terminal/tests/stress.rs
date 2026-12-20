@@ -15,7 +15,7 @@ fn a_sustained_stream_keeps_only_the_latest_5000_packets() {
             let byte = b'A' + ((batch * 256 + index) % 26) as u8;
             events.data(CaptureDirection::Rx, now, &[byte; 1024], None);
         }
-        t.handle_background_events(&app, Default::default());
+        t.handle_background_events(&app);
         let frame =
             t.records.last_refresh().unwrap_or_else(Instant::now) + Duration::from_millis(41);
         t.records.refresh_rx_frame(&ctx, frame, Default::default());
@@ -44,13 +44,13 @@ fn large_history_schedules_the_remaining_frame_delay_and_shows_the_final_packet(
     for _ in 0..257 {
         events.data(CaptureDirection::Rx, now, b"row\n", None);
     }
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records
         .refresh_rx_frame(&ctx, Instant::now(), Default::default());
     assert_eq!(t.records.lines().len(), 257);
     let last = t.records.last_refresh().unwrap();
     events.data(CaptureDirection::Rx, now, b"final\n", None);
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
 
     let (tx, delays) = flume::unbounded();
     ctx.set_repaint_observer(move |request| {
@@ -82,7 +82,7 @@ fn tiny_packet_overload_keeps_exact_totals_and_delivers_control_events() {
         events.data(CaptureDirection::Rx, now, b"a", None);
     }
     events.control(BackgroundEvent::Closed(None));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     assert_eq!(t.connection.state(), ConnectionState::Closed);
     assert_eq!(t.records.totals().0, 100_000);
     assert_eq!(t.records.omitted().0, 95_000);
@@ -101,7 +101,7 @@ fn switching_format_and_timestamp_rebuilds_the_same_retained_packets() {
     let now = Local::now();
     events.data(CaptureDirection::Rx, now, b"OK\r\n", None);
     events.data(CaptureDirection::Tx, now, b"AT", Some((1, true)));
-    t.handle_background_events(&app, Default::default());
+    t.handle_background_events(&app);
     t.records.refresh_rx_display(Default::default());
     assert_eq!(t.records.lines()[0].text(), "OK");
     t.records.refresh_rx_display(SerialPreferences {

@@ -190,7 +190,6 @@ impl Records {
             Icon::Wave,
             (tr!(records.title), tr!(records.short_title)),
             HEADER_TOOLS,
-            None,
             |ui| {
                 let (mut mode, _) = self.display_format(*prefs);
                 ui.add_enabled_ui(!self.paused(), |ui| {

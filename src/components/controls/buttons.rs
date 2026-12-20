@@ -68,7 +68,7 @@ impl<'a> Button<'a> {
         self
     }
 
-    pub(super) fn width(&self, ui: &Ui) -> f32 {
+    fn width(&self, ui: &Ui) -> f32 {
         let text = ui.painter().layout_no_wrap(
             self.label.to_owned(),
             body_font(self.theme),

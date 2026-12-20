@@ -179,7 +179,6 @@
     "confirm_ime": "请先确认输入法内容",
     "enter_text": "请输入发送内容",
     "enter_hex": "请输入 HEX 数据",
-    "restore": "恢复草稿",
     "title": "数据发送",
     "send": "发送",
     "short_hex": "输入 HEX",
@@ -187,7 +186,6 @@
     "hint_hex": "输入 HEX，例如 01 03 FF，按 Ctrl + Enter 发送",
     "hint_text": "输入 UTF-8 文本，按 Ctrl + Enter 发送",
     "sending": "发送中…",
-    "clear_first": "请先复制并清空当前草稿",
     "invalid_hex": "包含无效的 HEX 字符",
     "odd_hex": "HEX 字符数必须为偶数"
   },

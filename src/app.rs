@@ -111,8 +111,7 @@ impl eframe::App for MyApp {
         let current_time = ctx.input(|i| i.time);
         let wake = self.inbox.attach(|| ctx.clone().into());
         self.terminal.poll_ports(ctx, &self.notices);
-        self.terminal
-            .handle_background_events(&self.notices, self.config.get().serial_preferences);
+        self.terminal.handle_background_events(&self.notices);
 
         self.window
             .set_alert(self.terminal.capture_error(), current_time);
@@ -186,8 +185,7 @@ impl eframe::App for MyApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.terminal
-            .on_exit(&self.notices, self.config.get().serial_preferences);
+        self.terminal.on_exit(&self.notices);
         self.settings
             .finish_edits(None, &mut self.config, &self.notices);
         match self.persistence.finish(&self.config) {

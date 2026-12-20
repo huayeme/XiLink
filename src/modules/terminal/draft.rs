@@ -7,7 +7,6 @@ use crate::core::config::{DisplayMode, SerialPreferences};
 use crate::core::events::Notices;
 use crate::modules::terminal_log::{parse_hex, validate_hex, HexError};
 use eframe::egui;
-use std::collections::VecDeque;
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
 
@@ -41,26 +40,9 @@ impl PayloadError {
     }
 }
 
-struct SendDraft {
-    text: String,
-    format: DisplayMode,
-    append_crlf: bool,
+struct PendingSend {
     progress: SendProgress,
     total: usize,
-}
-
-impl SendDraft {
-    fn unconfirmed(&self) -> String {
-        tr!(
-            draft.interrupted,
-            accepted = self.progress.accepted(),
-            total = self.total
-        )
-    }
-
-    fn matches(&self, text: &str, format: DisplayMode, append_crlf: bool) -> bool {
-        self.text == text && self.format == format && self.append_crlf == append_crlf
-    }
 }
 
 #[derive(Default)]
@@ -68,8 +50,7 @@ pub(super) struct Draft {
     tx_text: String,
     tx_validation: Option<(DisplayMode, Result<(), PayloadError>)>,
     composition: controls::Composition,
-    pending_draft: Option<SendDraft>,
-    recoverable_drafts: VecDeque<SendDraft>,
+    pending_send: Option<PendingSend>,
 }
 
 impl Draft {
@@ -78,16 +59,16 @@ impl Draft {
     }
 
     pub(super) fn drained(&mut self) {
-        self.pending_draft = None;
+        self.pending_send = None;
     }
 
-    pub(super) fn interrupted(&mut self, prefs: SerialPreferences) -> Option<String> {
-        let draft = self.pending_draft.take()?;
-        let warning = draft.unconfirmed();
-        if !draft.matches(&self.tx_text, prefs.send_format, prefs.append_crlf) {
-            self.recoverable_drafts.push_back(draft);
-        }
-        Some(warning)
+    pub(super) fn interrupted(&mut self) -> Option<String> {
+        let pending = self.pending_send.take()?;
+        Some(tr!(
+            draft.interrupted,
+            accepted = pending.progress.accepted(),
+            total = pending.total
+        ))
     }
 
     pub(super) fn send_data(
@@ -112,15 +93,7 @@ impl Draft {
         };
         let total = bytes.len();
         match connection.send(bytes) {
-            Ok(progress) => {
-                self.pending_draft = Some(SendDraft {
-                    text: self.tx_text.clone(),
-                    format: prefs.send_format,
-                    append_crlf: prefs.append_crlf,
-                    progress,
-                    total,
-                })
-            }
+            Ok(progress) => self.pending_send = Some(PendingSend { progress, total }),
             Err(reason) => app_tx.error(reason),
         }
     }
@@ -134,11 +107,6 @@ impl Draft {
         let result = Self::validate_payload(&self.tx_text, format);
         self.tx_validation = Some((format, result));
         result
-    }
-
-    pub(super) fn replace_draft(&mut self, text: String) {
-        self.tx_text = text;
-        self.tx_validation = None;
     }
 
     pub(super) fn validate_payload(content: &str, format: DisplayMode) -> Result<(), PayloadError> {
@@ -178,21 +146,7 @@ impl Draft {
     }
 
     pub(super) fn send_pending(&self) -> bool {
-        self.pending_draft.is_some()
-    }
-
-    pub(super) fn has_recoverable_draft(&self) -> bool {
-        !self.recoverable_drafts.is_empty()
-    }
-
-    pub(super) fn restore_draft(&mut self, prefs: &mut SerialPreferences) {
-        if self.tx_text.is_empty() && !self.composing() {
-            if let Some(draft) = self.recoverable_drafts.pop_front() {
-                self.replace_draft(draft.text);
-                prefs.send_format = draft.format;
-                prefs.append_crlf = draft.append_crlf;
-            }
-        }
+        self.pending_send.is_some()
     }
 
     pub(super) fn show(
@@ -203,16 +157,12 @@ impl Draft {
         tx: &Notices,
         prefs: &mut SerialPreferences,
     ) {
-        let restore = self
-            .has_recoverable_draft()
-            .then(|| controls::Button::new(t, tr!(draft.restore)).id("restore-draft"));
         let header = controls::data_header(
             ui,
             t,
             Icon::Send,
             (tr!(draft.title), tr!(draft.send)),
             HEADER_TOOLS,
-            restore.as_ref(),
             |ui| {
                 format_choice(ui, t, "tx", &mut prefs.send_format);
             },
@@ -287,31 +237,16 @@ impl Draft {
         } else if shortcut || response.clicked() {
             self.send_data(connection, tx, *prefs);
         }
-        if let Some(restore) = restore.filter(|_| !invalid) {
-            let can_restore = self.tx_text.is_empty() && !self.composing();
-            let hint = if can_restore {
-                self.recoverable_drafts
-                    .front()
-                    .map_or_else(String::new, SendDraft::unconfirmed)
-            } else {
-                tr!(draft.clear_first).to_owned()
-            };
-            header.accessory(ui, |ui| {
-                if restore
-                    .enabled(can_restore)
-                    .tooltip(&hint)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.restore_draft(prefs);
-                }
-            });
-        }
     }
 }
 
 #[cfg(test)]
 impl Draft {
+    pub(super) fn replace_draft(&mut self, text: String) {
+        self.tx_text = text;
+        self.tx_validation = None;
+    }
+
     pub(super) fn with_text(text: String) -> Self {
         Self {
             tx_text: text,
@@ -325,12 +260,12 @@ impl Draft {
         self.composing().then_some(&self.tx_text)
     }
     pub(super) fn progress(&self) -> SendProgress {
-        self.pending_draft.as_ref().unwrap().progress.clone()
+        self.pending_send.as_ref().unwrap().progress.clone()
     }
 }
 
 #[test]
-fn draft_validation_tracks_edits_format_restore_and_send_limits() {
+fn draft_validation_tracks_edits_format_and_send_limits() {
     let mut terminal = Draft::default();
     let mut prefs = SerialPreferences::default();
     terminal.replace_draft("AB Z0".into());
@@ -347,14 +282,8 @@ fn draft_validation_tracks_edits_format_restore_and_send_limits() {
     );
     terminal.replace_draft(String::new());
     assert!(terminal.draft_validation(prefs.send_format).is_err());
-    terminal.recoverable_drafts.push_back(SendDraft {
-        text: "ab\u{3000}12".into(),
-        format: DisplayMode::Hex,
-        append_crlf: true,
-        progress: SendProgress::default(),
-        total: 4,
-    });
-    terminal.restore_draft(&mut prefs);
+    terminal.replace_draft("ab\u{3000}12".into());
+    prefs.append_crlf = true;
     assert!(terminal.draft_validation(prefs.send_format).is_ok());
     assert_eq!(
         Draft::decode_payload(&terminal.tx_text, prefs.send_format, prefs.append_crlf).unwrap(),
