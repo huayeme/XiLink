@@ -1047,6 +1047,59 @@ fn ctrl_a_then_delete_removes_only_the_draft_without_a_clear_button() {
     session.assert_send_enabled(true);
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_paste_preserves_line_endings_through_send() {
+    use egui::{Event, Key, Modifiers};
+    assert!(!crate::native_window().1.clipboard_shortcuts);
+    for (key, modifiers, original, append) in [
+        (
+            Key::V,
+            Modifiers::CTRL | Modifiers::COMMAND,
+            "AT+RESET\r\nAT+START\r\n",
+            false,
+        ),
+        (
+            Key::Insert,
+            Modifiers::SHIFT,
+            concat!(tr!(sample.pair), "\n\r\nA\rB\n"),
+            true,
+        ),
+        (Key::Paste, Modifiers::NONE, "A\nB\n", false),
+    ] {
+        let root = TestDir::new();
+        let records = TestDir::new();
+        let mut s = Session::start(&root);
+        s.start_recording(&root, &records);
+        if append {
+            s.click(tr!(settings.append_crlf));
+        }
+        s.edit("", "old");
+        s.select_input(Role::MultilineTextInput, "old");
+        let paste = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let mut events = vec![paste, shortcut(true), shortcut(false)];
+        clipboard::translate(&mut events, || Some(original.to_owned()));
+        s.render(events);
+        s.wait_for("driver accepted bytes", |ui| {
+            ui.nodes()
+                .any(|n| n.value().is_some_and(|v| v.contains(">>>")))
+        });
+        assert!(s.screen.node(original).is_some());
+        drop(s);
+        let suffix = if append { "\r\n" } else { "" };
+        assert_eq!(
+            records.recorded_bytes().tx,
+            format!("{original}{suffix}").as_bytes()
+        );
+    }
+}
+
 #[test]
 fn ordered_input_shortcut_uses_both_options_at_the_keypress() {
     for (label, index, expected) in [

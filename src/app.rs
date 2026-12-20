@@ -7,6 +7,8 @@ use std::sync::Arc;
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig, ThreePanelLayout, TitleBar, Window};
 
+#[cfg(windows)]
+mod clipboard;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +87,10 @@ impl MyApp {
 
 impl eframe::App for MyApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        clipboard::translate(&mut input.events, || {
+            clipboard_win::get_clipboard_string().ok()
+        });
         controls::prepare_input(ctx, &input.events);
     }
 

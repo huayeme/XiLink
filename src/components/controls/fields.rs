@@ -85,6 +85,19 @@ impl<'a> TextField<'a> {
     ) -> egui::WidgetAtomResponse {
         let id = ui.make_persistent_id(self.salt);
         let t = self.theme;
+        // Single-line TextEdit replaces each CR and LF with a space. Keep one
+        // space per Windows line break, only in the field receiving this paste.
+        if self.enabled && ui.is_enabled() && ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|input| {
+                for event in &mut input.events {
+                    if let egui::Event::Paste(text) = event {
+                        if text.contains("\r\n") {
+                            *text = text.replace("\r\n", " ");
+                        }
+                    }
+                }
+            });
+        }
         super::input::with_composition(ui, id, |ui, composition| {
             composition.edit(ui, id, self.text, |ui, buffer| {
                 let mut edit = egui::TextEdit::singleline(buffer)
@@ -322,6 +335,7 @@ mod tests {
             frame(vec![preedit("4"), Event::Ime(ImeEvent::Commit("5".into()))]).1,
             "995"
         );
+        assert_eq!(frame(vec![Event::Paste("\r\n6\n7".into())]).1, "995 6 7");
     }
 
     #[test]

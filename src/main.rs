@@ -40,7 +40,14 @@ fn native_window() -> (&'static str, eframe::NativeOptions) {
         None
     };
 
-    (env!("CARGO_BIN_NAME"), Window::native_options(icon_data))
+    let options = eframe::NativeOptions {
+        // egui-winit folds CRLF to LF before the app sees a paste. Handle the
+        // Windows clipboard shortcuts in raw_input_hook while the keys are intact.
+        #[cfg(windows)]
+        clipboard_shortcuts: false,
+        ..Window::native_options(icon_data)
+    };
+    (env!("CARGO_BIN_NAME"), options)
 }
 
 #[test]
