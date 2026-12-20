@@ -255,6 +255,10 @@ fn settings_modal_edits_one_configuration_across_all_pages() {
     assert_eq!(cfg.get().appearance, Appearance::Dark);
     frame(&mut cfg, Some(tr!(settings.transparent_drag)));
     assert!(!cfg.get().drag_transparent_enabled);
+    assert!(!cfg.get().runtime_log_enabled);
+    frame(&mut cfg, Some(tr!(settings.runtime_log)));
+    assert!(cfg.get().runtime_log_enabled);
+    assert!(!cfg.get().capture_preferences.readable);
     frame(&mut cfg, Some(tr!(settings.serial)));
     frame(&mut cfg, Some(tr!(settings.timestamp)));
     assert!(cfg.get().serial_preferences.show_timestamp);

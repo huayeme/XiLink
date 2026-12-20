@@ -95,6 +95,8 @@ impl CapturePreferences {
 pub struct AppConfig {
     pub appearance: Appearance,
     pub drag_transparent_enabled: bool,
+    #[serde(default)]
+    pub runtime_log_enabled: bool,
     pub serial_preferences: SerialPreferences,
     pub capture_preferences: CapturePreferences,
 }
@@ -104,6 +106,7 @@ impl Default for AppConfig {
         Self {
             appearance: Appearance::default(),
             drag_transparent_enabled: true,
+            runtime_log_enabled: false,
             serial_preferences: SerialPreferences::default(),
             capture_preferences: CapturePreferences::default(),
         }
@@ -172,12 +175,13 @@ impl ConfigFile {
     }
 
     fn save(&self, config: &AppConfig) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(config)
+        let mut snapshot = self.snapshot.lock().map_err(|err| err.to_string())?;
+        let bytes = config
+            .to_saved_json(snapshot.as_deref())
             .map_err(|err| tr!(config.serialize_failed, error = err))?;
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err(tr!(config.save_too_large).to_owned());
         }
-        let mut snapshot = self.snapshot.lock().map_err(|err| err.to_string())?;
         let lock_path = self.path.with_extension("json.lock");
         let lock_path = resolve_portable_path(&lock_path)
             .map_err(|err| err.to_string())?
@@ -204,6 +208,14 @@ impl ConfigFile {
 }
 
 impl AppConfig {
+    fn to_saved_json(&self, snapshot: Option<&[u8]>) -> serde_json::Result<Vec<u8>> {
+        let mut current = serde_json::to_value(self)?;
+        if let Some(bytes) = snapshot {
+            preserve_unknown_fields(&mut current, serde_json::from_slice(bytes)?);
+        }
+        serde_json::to_vec_pretty(&current)
+    }
+
     fn from_saved_json(content: &[u8]) -> serde_json::Result<Self> {
         let mut config: Self = serde_json::from_slice(content)?;
         let defaults = CapturePreferences::default();
@@ -214,6 +226,19 @@ impl AppConfig {
             config.capture_preferences.segment_duration_minutes = defaults.segment_duration_minutes;
         }
         Ok(config)
+    }
+}
+
+fn preserve_unknown_fields(current: &mut serde_json::Value, saved: serde_json::Value) {
+    use serde_json::Value;
+    if let (Value::Object(current), Value::Object(saved)) = (current, saved) {
+        for (key, value) in saved {
+            if let Some(field) = current.get_mut(&key) {
+                preserve_unknown_fields(field, value);
+            } else {
+                current.insert(key, value);
+            }
+        }
     }
 }
 

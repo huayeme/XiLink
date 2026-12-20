@@ -303,6 +303,17 @@ impl SettingsModule {
                 }
             },
         );
+        form_divider(ui, theme);
+        let mut enabled = config.get().runtime_log_enabled;
+        if switch_row(
+            ui,
+            theme,
+            tr!(settings.runtime_log),
+            Some(tr!(settings.runtime_log_hint)),
+            &mut enabled,
+        ) {
+            config.apply(Change::RuntimeLog(enabled));
+        }
     }
 }
 

@@ -163,6 +163,71 @@ fn input_bounds(ui: &TestUi, value: &str) -> egui::accesskit::Rect {
 }
 
 #[test]
+fn runtime_log_switch_takes_effect_immediately_and_survives_restart() {
+    let root = TestDir::new();
+    let logs = root.0.join("logs");
+    let config = root.0.join("xilink.json");
+    for was_enabled in [false, true] {
+        let folder = logs.clone();
+        let (log, subscriber) = RuntimeLog::new(move || {
+            fs::create_dir_all(&folder)?;
+            Ok(folder.clone())
+        });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut session = Session::start(&root);
+            session.app.attach_runtime_log(log);
+            session.click(tr!(settings.title));
+            assert_eq!(session.app.config.get().runtime_log_enabled, was_enabled);
+            assert_eq!(logs.exists(), was_enabled);
+            if was_enabled {
+                tracing::info!("enabled-on-restart");
+            }
+            session.click(tr!(settings.runtime_log));
+            assert_eq!(session.app.config.get().runtime_log_enabled, !was_enabled);
+            assert!(!session.app.config.get().capture_preferences.readable);
+            if was_enabled {
+                tracing::info!("disabled-again");
+            } else {
+                tracing::info!("enabled-in-settings");
+            }
+        });
+        assert_eq!(
+            saved_config(&config).unwrap().runtime_log_enabled,
+            !was_enabled
+        );
+    }
+    let files: Vec<_> = fs::read_dir(logs)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().any(|s| s.contains("enabled-in-settings")));
+    assert!(files.iter().any(|s| s.contains("enabled-on-restart")));
+    assert!(files.iter().all(|s| !s.contains("disabled-again")));
+    assert!(!root.0.join("data").exists());
+}
+
+#[test]
+fn cannot_enable_logging_when_the_directory_is_unavailable() {
+    let root = TestDir::new();
+    let (log, subscriber) = RuntimeLog::new(|| Err(std::io::ErrorKind::PermissionDenied.into()));
+    tracing::subscriber::with_default(subscriber, || {
+        let mut session = Session::start(&root);
+        session.app.attach_runtime_log(log);
+        session.click(tr!(settings.title));
+        session.click(tr!(settings.runtime_log));
+        assert!(!session.app.config.get().runtime_log_enabled);
+        assert!(!root.0.join("logs").exists());
+        let message = tr!(log.write_failed, error = "");
+        session.wait_for("logging error", |screen| {
+            screen
+                .nodes()
+                .any(|node| node.value().is_some_and(|text| text.contains(&message)))
+        });
+    });
+}
+
+#[test]
 fn spacing_between_controls_in_the_terminal() {
     let root = TestDir::new();
     let mut s = Session::start(&root);
@@ -661,6 +726,8 @@ fn settings_change_a_live_session_and_clear_leaves_the_capture_log_intact() {
     session.click(tr!(port.open));
     session.wait_for("mock input", |s| s.node("ready").is_some());
     session.click(tr!(settings.title));
+    session.click(tr!(settings.save_log));
+    assert!(!session.app.config.get().capture_preferences.readable);
     session.click(tr!(settings.serial));
     for name in [
         tr!(settings.timestamp),

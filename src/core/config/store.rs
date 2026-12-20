@@ -9,6 +9,7 @@ use xilink_ui::Appearance;
 pub(crate) enum Change {
     Appearance(Appearance),
     TransparentDrag(bool),
+    RuntimeLog(bool),
     ResetAppearance,
     ReceiveFormat(DisplayMode),
     SendFormat(DisplayMode),
@@ -105,6 +106,7 @@ impl ConfigStore {
         let changed = match change {
             Change::Appearance(mode) => replace(&mut config.appearance, mode),
             Change::TransparentDrag(on) => replace(&mut config.drag_transparent_enabled, on),
+            Change::RuntimeLog(on) => replace(&mut config.runtime_log_enabled, on),
             Change::ResetAppearance => {
                 let defaults = AppConfig::default();
                 let mode = replace(&mut config.appearance, defaults.appearance);
@@ -165,6 +167,7 @@ mod tests {
     fn resetting_appearance_preserves_unrelated_preferences_and_is_idempotent() {
         let mut store = ConfigStore::default();
         store.apply(Change::RecordLog(true));
+        store.apply(Change::RuntimeLog(true));
         store.apply(Change::SendFormat(DisplayMode::Hex));
         let expected = store.get().clone();
         store.apply(Change::Appearance(Appearance::Dark));

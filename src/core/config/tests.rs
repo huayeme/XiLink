@@ -28,11 +28,13 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
     assert!(!path.exists());
     assert_eq!(config.appearance, Appearance::Light);
     assert!(config.drag_transparent_enabled);
+    assert!(!config.runtime_log_enabled);
     assert_eq!(config.serial_preferences, SerialPreferences::default());
     assert!(!config.capture_preferences.readable);
     file.save(&config).unwrap();
     config.appearance = Appearance::Dark;
     config.drag_transparent_enabled = false;
+    config.runtime_log_enabled = true;
     config.serial_preferences = SerialPreferences {
         receive_format: DisplayMode::Hex,
         send_format: DisplayMode::Hex,
@@ -50,6 +52,7 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
     let (saved, _) = ConfigFile::open_at(path).unwrap();
     assert_eq!(saved.appearance, Appearance::Dark);
     assert!(!saved.drag_transparent_enabled);
+    assert!(saved.runtime_log_enabled);
     assert_eq!(saved.serial_preferences, config.serial_preferences);
     assert_eq!(saved.capture_preferences, config.capture_preferences);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2); // JSON and its lock
@@ -114,6 +117,7 @@ fn lock_contention_is_retryable_but_stale_windows_cannot_overwrite_changes() {
     drop(lock);
     first.save(&config).unwrap();
     config.drag_transparent_enabled = false;
+    config.runtime_log_enabled = true;
     assert!(second
         .save(&config)
         .unwrap_err()
@@ -141,4 +145,38 @@ fn quoted_and_relative_capture_paths_resolve_from_program_directory() {
     let dir = TestDir::new();
     prefs.directory = format!("\"{}\"", dir.0.display());
     assert_eq!(prefs.prepare_directory().unwrap(), dir.0);
+}
+
+#[test]
+fn saving_keeps_unknown_fields_at_every_level() {
+    let dir = TestDir::new();
+    let path = dir.0.join(CONFIG_FILE);
+    let mut original = serde_json::to_value(AppConfig::default()).unwrap();
+    original["extra"] = serde_json::json!({"modes": [null, 3, false, "test"]});
+    original["large_number"] = serde_json::from_str("123456789012345678901234567890").unwrap();
+    original["capture_preferences"]["future"] = serde_json::json!({"nested": [1, 2]});
+    original["serial_preferences"]["extra"] = serde_json::json!("custom");
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+
+    let (mut config, file) = ConfigFile::open_at(path.clone()).unwrap();
+    config.serial_preferences.append_crlf = true;
+    file.save(&config).unwrap();
+    config.capture_preferences.segment_size_mib = 9;
+    file.save(&config).unwrap();
+    original["serial_preferences"]["append_crlf"] = true.into();
+    original["capture_preferences"]["segment_size_mib"] = 9.into();
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(saved.contains("123456789012345678901234567890"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn runtime_logging_defaults_to_off_in_existing_configurations() {
+    let mut old = serde_json::to_value(AppConfig::default()).unwrap();
+    old.as_object_mut().unwrap().remove("runtime_log_enabled");
+    let config = AppConfig::from_saved_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(!config.runtime_log_enabled);
 }

@@ -1,5 +1,6 @@
 use crate::core::config::{self, ConfigStore, ExitSaveError, Persistence, Subscription};
 use crate::core::events::{NoticeInbox, Notices, Wake};
+use crate::core::logger::RuntimeLog;
 use crate::modules::{settings::SettingsModule, terminal::Terminal};
 use eframe::egui;
 use std::sync::Arc;
@@ -25,13 +26,37 @@ pub struct MyApp {
     config: ConfigStore,
     repaint: Subscription,
     persistence: Persistence,
+    runtime_log: Option<RuntimeLog>,
     window: Window,
     trace_frames: usize,
 }
 
 impl MyApp {
-    pub fn new(notices: Notices, inbox: Arc<NoticeInbox>) -> Self {
-        Self::from_config(notices, inbox, config::open())
+    pub fn new(notices: Notices, inbox: Arc<NoticeInbox>, runtime_log: RuntimeLog) -> Self {
+        let mut app = Self::from_config(notices, inbox, config::open());
+        app.attach_runtime_log(runtime_log);
+        app
+    }
+
+    fn attach_runtime_log(&mut self, log: RuntimeLog) {
+        self.runtime_log = Some(log);
+        self.sync_runtime_log(None);
+    }
+
+    fn sync_runtime_log(&mut self, previous: Option<bool>) {
+        let Some(log) = &mut self.runtime_log else {
+            return;
+        };
+        let enabled = self.config.get().runtime_log_enabled;
+        if previous == Some(enabled) {
+            return;
+        }
+        if let Err(error) = log.set_enabled(enabled) {
+            if let Some(before) = previous {
+                self.config.apply(config::Change::RuntimeLog(before));
+            }
+            self.notices.error(tr!(log.write_failed, error = error));
+        }
     }
 
     fn from_config(
@@ -52,6 +77,7 @@ impl MyApp {
 
             window: Window::default(),
             trace_frames: 0,
+            runtime_log: None,
             repaint: config.subscribe(),
             config,
             persistence,
@@ -103,6 +129,7 @@ impl eframe::App for MyApp {
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let logging = self.config.get().runtime_log_enabled;
         let theme = &ThemeConfig::for_appearance(self.config.get().appearance);
         let title = TitleBar {
             name: env!("CARGO_BIN_NAME"),
@@ -153,6 +180,7 @@ impl eframe::App for MyApp {
             },
         );
         if self.repaint.take_changed() {
+            self.sync_runtime_log(Some(logging));
             root.ctx().request_repaint();
         }
     }

@@ -11,7 +11,7 @@ use xilink_ui::Window;
 fn main() -> Result<(), eframe::Error> {
     let (notices, inbox) = core::events::NoticeInbox::new();
 
-    let _log_guard = core::logger::init(notices.clone());
+    let runtime_log = core::logger::init(notices.clone());
 
     let (app_name, options) = native_window();
     eframe::run_native(
@@ -19,7 +19,7 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(|cc| {
             Window::setup(cc, Some(include_bytes!("static/HarmonyOS.ttf")));
-            Ok(Box::new(app::MyApp::new(notices, inbox)))
+            Ok(Box::new(app::MyApp::new(notices, inbox, runtime_log)))
         }),
     )
 }

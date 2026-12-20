@@ -1,46 +1,91 @@
 use crate::core::events::Notices;
-use std::fs;
+use std::fs::File;
 use std::io;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use std::path::PathBuf;
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::{
+    layer::SubscriberExt, reload, util::SubscriberInitExt, EnvFilter, Layer, Registry,
+};
 use xilink_i18n::tr;
 
 const LOG_PREFIX: &str = concat!(env!("CARGO_PKG_NAME"), "_");
 #[cfg(test)]
 mod tests;
 
-pub fn init(notices: Notices) -> tracing_appender::non_blocking::WorkerGuard {
-    let file = super::portable_subdirectory("logs").and_then(|directory| {
-        let now = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
-        let filename = format!("{LOG_PREFIX}{now}_{}.log", std::process::id());
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(directory.join(filename))?;
-        cleanup_old_logs(&directory, 7);
-        Ok(file)
-    });
-    let writer: Box<dyn io::Write + Send> = match file {
-        Ok(file) => Box::new(file),
-        Err(error) => {
-            notices.error(tr!(log.write_failed, error = error));
-            Box::new(io::sink())
+type FileLayer = Box<dyn Layer<Registry> + Send + Sync>;
+
+pub(crate) struct RuntimeLog {
+    directory: Box<dyn Fn() -> io::Result<PathBuf>>,
+    layer: reload::Handle<Option<FileLayer>, Registry>,
+    worker: Option<WorkerGuard>,
+}
+
+impl RuntimeLog {
+    pub(crate) fn new(
+        directory: impl Fn() -> io::Result<PathBuf> + 'static,
+    ) -> (Self, impl tracing::Subscriber + Send + Sync) {
+        let (layer, handle) = reload::Layer::new(None::<FileLayer>);
+        let subscriber = tracing_subscriber::registry().with(layer);
+        (
+            Self {
+                directory: Box::new(directory),
+                layer: handle,
+                worker: None,
+            },
+            subscriber,
+        )
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) -> io::Result<()> {
+        if self.worker.is_some() == enabled {
+            return Ok(());
         }
-    };
-    let (non_blocking, _guard) = tracing_appender::non_blocking(writer);
+        if !enabled {
+            self.layer.reload(None).map_err(io::Error::other)?;
+            self.worker = None;
+            return Ok(());
+        }
 
-    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-
-    let subscriber = tracing_subscriber::registry().with(env_filter).with(
-        tracing_subscriber::fmt::layer()
-            .with_writer(non_blocking)
+        let directory = (self.directory)()?;
+        let now = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
+        let stem = format!("{LOG_PREFIX}{now}_{}", std::process::id());
+        let mut suffix = 0;
+        let file = loop {
+            let name = if suffix == 0 {
+                format!("{stem}.log")
+            } else {
+                format!("{stem}_{suffix}.log")
+            };
+            match File::options()
+                .write(true)
+                .create_new(true)
+                .open(directory.join(name))
+            {
+                Ok(file) => break file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let (writer, guard) = tracing_appender::non_blocking(file);
+        let layer = tracing_subscriber::fmt::layer()
+            .with_writer(writer)
             .with_ansi(false)
             .with_thread_ids(true)
             .with_target(true)
             .with_file(true)
-            .with_line_number(true),
-    );
+            .with_line_number(true)
+            .boxed();
+        self.layer.reload(Some(layer)).map_err(io::Error::other)?;
+        self.worker = Some(guard);
+        tracing::info!("{}", tr!(log.started));
+        Ok(())
+    }
+}
 
-    let _ = subscriber.try_init();
+pub(crate) fn init(notices: Notices) -> RuntimeLog {
+    let (log, subscriber) = RuntimeLog::new(|| super::portable_subdirectory("logs"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = subscriber.with(filter).try_init();
 
     std::panic::set_hook(Box::new(move |panic_info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -64,54 +109,5 @@ pub fn init(notices: Notices) -> tracing_appender::non_blocking::WorkerGuard {
         notices.error(tr!(log.fatal, message = error_msg));
     }));
 
-    tracing::info!("{}", tr!(log.started));
-
-    _guard
-}
-
-fn cleanup_old_logs(log_dir: &std::path::Path, max_age_days: u64) {
-    let cutoff = match std::time::SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(max_age_days * 24 * 3600))
-    {
-        Some(t) => t,
-        None => return,
-    };
-
-    let entries = match fs::read_dir(log_dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let name = entry.file_name();
-        if !name.to_str().is_some_and(is_application_log_name) {
-            continue;
-        }
-        if entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified < cutoff)
-        {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-fn is_application_log_name(name: &str) -> bool {
-    let Some((timestamp, pid)) = name
-        .strip_prefix(LOG_PREFIX)
-        .and_then(|s| s.strip_suffix(".log"))
-        .and_then(|s| s.rsplit_once('_'))
-    else {
-        return false;
-    };
-    timestamp.len() == 19
-        && !pid.is_empty()
-        && pid.bytes().all(|b| b.is_ascii_digit())
-        && pid.parse::<u32>().is_ok()
-        && chrono::NaiveDateTime::parse_from_str(timestamp, "%Y%m%d_%H%M%S_%3f").is_ok()
+    log
 }
