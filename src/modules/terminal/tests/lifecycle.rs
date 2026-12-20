@@ -19,6 +19,8 @@ fn startup_uses_standard_port_defaults() {
     assert_eq!(terminal.data_bits, serialport::DataBits::Eight);
     assert_eq!(terminal.parity, serialport::Parity::None);
     assert_eq!(terminal.stop_bits, serialport::StopBits::One);
+    assert_eq!(terminal.flow_control, serialport::FlowControl::None);
+    assert!(!terminal.dtr && !terminal.manual_rts);
 }
 
 #[test]

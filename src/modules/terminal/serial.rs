@@ -189,6 +189,9 @@ pub(super) struct PortSettings {
     pub(super) data_bits: serialport::DataBits,
     pub(super) parity: serialport::Parity,
     pub(super) stop_bits: serialport::StopBits,
+    pub(super) flow_control: serialport::FlowControl,
+    pub(super) dtr: bool,
+    pub(super) manual_rts: bool,
 }
 
 impl PortSettings {
@@ -202,6 +205,7 @@ impl PortSettings {
             .data_bits(self.data_bits)
             .parity(self.parity)
             .stop_bits(self.stop_bits)
+            .flow_control(self.flow_control)
             .timeout(self.timeout())
     }
 }

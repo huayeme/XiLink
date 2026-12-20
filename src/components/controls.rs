@@ -10,7 +10,8 @@ mod panels;
 mod selectors;
 
 pub use crate::theme::{
-    field_height, COMPACT_GAP, COMPACT_SELECT_WIDTH, CONTROL_WIDTH, INLINE_GAP, ROW_GAP,
+    field_height, COMPACT_GAP, COMPACT_ROW_HEIGHT, COMPACT_SELECT_WIDTH, CONTROL_WIDTH, INLINE_GAP,
+    ROW_GAP,
 };
 pub use appearance::appearance_picker;
 pub use buttons::{switch, Button, ButtonResponse, ButtonVariant, IconButton, TOOL_SIZE};

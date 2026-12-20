@@ -1,5 +1,5 @@
 use super::{PortSettings, SerialIo, Signal};
-use serialport::{Parity, StopBits};
+use serialport::{FlowControl, Parity, StopBits};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(not(test))]
@@ -66,8 +66,24 @@ fn configure(dcb: &mut DCB, settings: &PortSettings) {
         StopBits::One => ONESTOPBIT,
         StopBits::Two => TWOSTOPBITS,
     };
-    // Keep fTXContinueOnXoff, set binary and parity, disable flow control, DTR and RTS.
-    dcb._bitfield = (dcb._bitfield & (1 << 7)) | 1 | (u32::from(dcb.Parity != NOPARITY) << 1);
+    // Win32 DCB bitfields. Rebuild them on each open so the previous port
+    // settings cannot leave a handshake enabled or override manual RTS.
+    const CTS_FLOW: u32 = 1 << 2;
+    const CONTINUE_ON_XOFF: u32 = 1 << 7;
+    const OUT_X: u32 = 1 << 8;
+    const IN_X: u32 = 1 << 9;
+    const RTS_HANDSHAKE: u32 = 2 << 12;
+    let manual_rts = u32::from(settings.manual_rts) << 12;
+    let flow = match settings.flow_control {
+        FlowControl::None => manual_rts,
+        FlowControl::Hardware => CTS_FLOW | RTS_HANDSHAKE,
+        FlowControl::Software => OUT_X | IN_X | manual_rts,
+    };
+    dcb._bitfield = (dcb._bitfield & CONTINUE_ON_XOFF)
+        | 1 // fBinary
+        | (u32::from(dcb.Parity != NOPARITY) << 1)
+        | (u32::from(settings.dtr) << 4)
+        | flow;
     dcb.XonChar = 17;
     dcb.XoffChar = 19;
     dcb.ErrorChar = 0;
@@ -208,6 +224,9 @@ mod tests {
             data_bits: serialport::DataBits::Seven,
             parity: Parity::Even,
             stop_bits: StopBits::Two,
+            flow_control: FlowControl::None,
+            dtr: false,
+            manual_rts: false,
         };
         configure(&mut dcb, &settings);
         assert_eq!(
@@ -227,6 +246,47 @@ mod tests {
             (dcb.Parity, dcb.StopBits, dcb._bitfield),
             (NOPARITY, ONESTOPBIT, 1)
         );
+    }
+
+    #[test]
+    fn flow_and_line_flags_replace_previous_driver_settings_on_open() {
+        let mut dcb = DCB {
+            _bitfield: u32::MAX,
+            ..Default::default()
+        };
+        for dtr in [true, false] {
+            for manual_rts in [true, false] {
+                for flow_control in [
+                    FlowControl::Hardware,
+                    FlowControl::Software,
+                    FlowControl::None,
+                ] {
+                    let settings = PortSettings {
+                        name: "mock".into(),
+                        baud_rate: 115200,
+                        data_bits: serialport::DataBits::Eight,
+                        parity: Parity::None,
+                        stop_bits: StopBits::One,
+                        flow_control,
+                        dtr,
+                        manual_rts,
+                    };
+                    configure(&mut dcb, &settings);
+                    let flags = dcb._bitfield;
+                    let hardware = flow_control == FlowControl::Hardware;
+                    let software = flow_control == FlowControl::Software;
+                    assert_eq!((flags >> 4) & 3, u32::from(dtr));
+                    assert_eq!(
+                        (flags >> 12) & 3,
+                        if hardware { 2 } else { u32::from(manual_rts) }
+                    );
+                    assert_eq!(flags & 4 != 0, hardware);
+                    assert_eq!((flags >> 8) & 3, if software { 3 } else { 0 });
+                    assert_eq!((dcb.XonChar, dcb.XoffChar), (0x11, 0x13));
+                    assert_eq!(flags & 0x81, 0x81);
+                }
+            }
+        }
     }
 
     #[test]

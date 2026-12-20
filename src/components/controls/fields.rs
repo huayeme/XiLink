@@ -1,5 +1,5 @@
 use super::{field_label, icon_label, secondary};
-use crate::theme::{body_font, field_height, COMPACT_GAP, FIELD_PADDING, SCROLL_MARGIN};
+use crate::theme::{body_font, COMPACT_GAP, FIELD_PADDING, SCROLL_MARGIN};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Align2, Rect, Response, ScrollArea, Stroke, StrokeKind, Ui};
 use xilink_i18n::tr;
@@ -100,6 +100,7 @@ impl<'a> TextField<'a> {
         }
         super::input::with_composition(ui, id, |ui, composition| {
             composition.edit(ui, id, self.text, |ui, buffer| {
+                let height = ui.spacing().interact_size.y;
                 let mut edit = egui::TextEdit::singleline(buffer)
                     .id(id)
                     .align(Align2::LEFT_CENTER)
@@ -108,7 +109,7 @@ impl<'a> TextField<'a> {
                     .char_limit(self.max_len)
                     .interactive(self.enabled && ui.is_enabled())
                     .desired_width(width)
-                    .min_size(vec2(0., field_height(ui, t)))
+                    .min_size(vec2(0., height))
                     .frame(
                         egui::Frame::NONE
                             .fill(t.control_color)
@@ -121,7 +122,7 @@ impl<'a> TextField<'a> {
                 if let Some(arrow) = arrow {
                     edit = edit.suffix(egui::Atom::custom(
                         arrow,
-                        vec2(ui.spacing().icon_width, 20.),
+                        vec2(ui.spacing().icon_width, height - FIELD_PADDING.sum().y),
                     ));
                 } else if let Some(unit) = &self.suffix {
                     edit = edit.suffix(unit.clone());

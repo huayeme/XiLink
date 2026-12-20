@@ -302,10 +302,14 @@ pub fn data_font(t: &ThemeConfig) -> FontId {
 }
 
 pub fn field_height(ui: &Ui, t: &ThemeConfig) -> f32 {
+    compact_field_height(ui, t).max(32.)
+}
+
+pub(crate) fn compact_field_height(ui: &Ui, t: &ThemeConfig) -> f32 {
     let row = ui.fonts_mut(|fonts| fonts.row_height(&body_font(t)));
     (row + ui.spacing().extra_text_line_spacing + FIELD_PADDING.sum().y)
         .ceil()
-        .max(32.)
+        .max(28.)
 }
 
 pub(crate) fn setup_custom_fonts(ctx: &egui::Context, font: Option<&'static [u8]>) {

@@ -241,12 +241,20 @@ fn spacing_between_controls_in_the_terminal() {
             ui.bounds("8"),
             ui.bounds(tr!(port.none)),
             ui.bounds("1"),
+            ui.bounds(tr!(port.flow_none)),
+            ui.bounds(tr!(port.dtr)),
             ui.bounds(tr!(port.open)),
         ];
         for pair in fields.windows(2) {
             assert_eq!(pair[1].y0 - pair[0].y1, 8., "{pair:?}");
         }
         assert_eq!(ui.bounds(tr!(port.refresh)).x0 - fields[0].x1, 8.);
+        let dtr = ui.bounds(tr!(port.dtr));
+        let rts = ui.bounds(tr!(port.rts));
+        let open = ui.bounds(tr!(port.open));
+        assert_eq!((dtr.y0, dtr.y1), (rts.y0, rts.y1));
+        assert_eq!((dtr.x0, rts.x1), (open.x0, open.x1));
+        assert_eq!(rts.x0 - dtr.x1, 8.);
         assert_eq!(
             ui.bounds(tr!(settings.auto_scroll)).y0 - ui.bounds(tr!(settings.timestamp)).y1,
             8.
@@ -261,6 +269,14 @@ fn spacing_between_controls_in_the_terminal() {
             assert_eq!(pair[1].x0 - pair[0].x1, 8.);
         }
         let split = ui.bounds(tr!(layout.resize_sidebar));
+        let sent = ui
+            .nodes()
+            .find(|n| n.role() == Role::Label && n.label().or(n.value()) == Some(tr!(stats.sent)))
+            .unwrap()
+            .bounds()
+            .unwrap();
+        // Keep the last metric above the panel border, padding and scroll margin.
+        assert!(split.y1 - sent.y1 >= 1. + 12. + 4., "{sent:?} {fields:?}");
         let bottom = ui.bounds(tr!(layout.resize_draft));
         assert_eq!(split.width(), 12.);
         assert_eq!(bottom.height(), 12.);
@@ -278,6 +294,59 @@ fn spacing_between_controls_in_the_terminal() {
             assert_eq!(action.x0 - format.x1, 2. + 8. + 1. + 8.);
         }
     }
+}
+
+#[test]
+fn hardware_flow_owns_rts_without_changing_the_manual_choice() {
+    let root = TestDir::new();
+    let mut s = Session::start(&root);
+    s.screen.use_app_font();
+    s.resize(832., 592.);
+    let dtr = tr!(port.dtr);
+    let rts = tr!(port.rts);
+    let none = tr!(port.flow_none);
+    let hardware = tr!(port.flow_hardware);
+    let software = tr!(port.flow_software);
+    let toggle = |s: &Session, name| s.screen.node(name).unwrap().toggled();
+    let open = s.screen.bounds(tr!(port.open));
+    assert!(open.y1 < s.screen.bounds(tr!(layout.resize_sidebar)).y1);
+    let rts_position = s.screen.bounds(rts);
+    assert_eq!(toggle(&s, dtr), Some(Toggled::False));
+    assert_eq!(toggle(&s, rts), Some(Toggled::False));
+    s.click(rts);
+    s.click(none);
+    s.click(hardware);
+    assert!(s.screen.node(software).is_none());
+    let automatic = s.screen.bounds(tr!(port.automatic));
+    assert_eq!(s.screen.bounds(tr!(port.open)), open);
+    assert_eq!(automatic.x1, rts_position.x1);
+    assert!(automatic.x0 - s.screen.bounds(rts).x1 >= 8.);
+    assert_eq!(toggle(&s, rts), None);
+    s.click(dtr);
+    assert_eq!(toggle(&s, dtr), Some(Toggled::True));
+    s.click(tr!(port.open));
+    s.wait_for("hardware flow connection", |ui| ui.node("ready").is_some());
+    for name in [hardware, dtr] {
+        assert!(s.screen.node(name).unwrap().is_disabled());
+    }
+    assert!(s.screen.node(tr!(port.automatic)).is_some());
+    s.click(tr!(port.close));
+    s.wait_for("reconfigure serial lines", |ui| {
+        ui.node(tr!(port.open)).is_some()
+    });
+    s.click(hardware);
+    s.click(software);
+    assert!(s.screen.node(tr!(port.automatic)).is_none());
+    assert_eq!(toggle(&s, rts), Some(Toggled::True));
+    s.click(rts);
+    s.click(software);
+    s.click(hardware);
+    s.click(hardware);
+    s.click(none);
+    assert_eq!(toggle(&s, rts), Some(Toggled::False));
+    assert_eq!(toggle(&s, dtr), Some(Toggled::True));
+    drop(s);
+    assert!(!root.0.join("xilink.json").exists());
 }
 
 #[test]
@@ -1385,10 +1454,16 @@ fn serial_status_and_action_follow_open_and_close() {
     session.click(tr!(port.open));
     session.wait_for("ready", |screen| screen.node("ready").is_some());
     assert!(session.screen.node(tr!(status.connected)).is_some());
+    for name in [tr!(port.flow_none), tr!(port.dtr), tr!(port.rts)] {
+        assert!(session.screen.node(name).unwrap().is_disabled());
+    }
     session.click(tr!(port.close));
     session.wait_for("closed", |screen| {
         screen.node(tr!(port.open)).is_some() && screen.node(tr!(status.disconnected)).is_some()
     });
+    for name in [tr!(port.flow_none), tr!(port.dtr), tr!(port.rts)] {
+        assert!(!session.screen.node(name).unwrap().is_disabled());
+    }
 }
 
 #[test]

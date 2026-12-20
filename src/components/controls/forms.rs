@@ -233,7 +233,8 @@ impl<'a> CompactForm<'a> {
         let label_column = label_width + ui.spacing().item_spacing.x;
         let stacked = width < label_column + 103.;
         let field_width = if stacked { width } else { width - label_column };
-        let row_height = controls::field_height(ui, theme);
+        let row_height = crate::theme::compact_field_height(ui, theme);
+        ui.spacing_mut().interact_size.y = row_height;
         ui.spacing_mut().item_spacing.y = INLINE_GAP;
         ui.spacing_mut().combo_width = 40.;
         ui.spacing_mut().text_edit_width = field_width;

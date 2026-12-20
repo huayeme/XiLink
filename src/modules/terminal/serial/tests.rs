@@ -39,7 +39,11 @@ struct Port {
 
 // Button-driven tests must never open an OS device, even if validation regresses.
 pub(crate) fn open_device(settings: &PortSettings) -> serialport::Result<impl SerialIo> {
-    if settings.builder() != serialport::new("mock", 115200).timeout(Duration::from_millis(50)) {
+    if settings.builder()
+        != serialport::new("mock", 115200)
+            .flow_control(settings.flow_control)
+            .timeout(Duration::from_millis(50))
+    {
         return Err(serialport::Error::new(
             serialport::ErrorKind::NoDevice,
             "unknown mock port",
@@ -115,8 +119,9 @@ impl Terminal {
         let before = self.records.totals().0;
         let (tx, rx) = flume::bounded(1);
         let bytes = input.to_vec();
-        self.open_port(app, egui::Context::default(), capture, move |builder| {
-            tx.send(builder.builder()).unwrap();
+        self.open_port(app, egui::Context::default(), capture, move |settings| {
+            tx.send((settings.builder(), settings.dtr, settings.manual_rts))
+                .unwrap();
             Ok(Port {
                 rx: Cursor::new(bytes),
                 ..Default::default()
@@ -128,7 +133,9 @@ impl Terminal {
         assert_eq!(self.connection.state(), ConnectionState::Closed);
         assert_eq!(self.records.totals().0 - before, input.len() as u64);
         assert!(self.capture_error().is_none());
-        rx.try_recv().unwrap()
+        let (builder, dtr, manual_rts) = rx.try_recv().unwrap();
+        assert_eq!((dtr, manual_rts), (self.dtr, self.manual_rts));
+        builder
     }
 }
 
@@ -768,6 +775,9 @@ fn event_only_idle_port_sleeps_until_send_and_close() {
         data_bits: serialport::DataBits::Eight,
         parity: serialport::Parity::None,
         stop_bits: serialport::StopBits::One,
+        flow_control: serialport::FlowControl::None,
+        dtr: false,
+        manual_rts: false,
     };
     connection
         .open(

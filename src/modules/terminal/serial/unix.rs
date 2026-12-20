@@ -58,7 +58,14 @@ impl Signal {
 pub(in crate::modules::terminal) fn open_device(
     settings: &super::PortSettings,
 ) -> serialport::Result<impl super::SerialIo> {
-    settings.builder().open_native()
+    use serialport::SerialPort;
+    let mut port = settings.builder().open_native()?;
+    // The builder ignores DTR errors. Report a failed line change before Opened.
+    port.write_data_terminal_ready(settings.dtr)?;
+    if settings.flow_control != serialport::FlowControl::Hardware {
+        port.write_request_to_send(settings.manual_rts)?;
+    }
+    Ok(port)
 }
 
 #[cfg(not(test))]

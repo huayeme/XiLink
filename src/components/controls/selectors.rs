@@ -80,7 +80,7 @@ pub fn combo_box<R>(
     let trigger_id = ui.make_persistent_id(egui::IdSalt::new(id));
     let popup_id = trigger_id.with("popup");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let (_, rect) = super::allocate_control(ui, vec2(width, field_height(ui, t)));
+    let (_, rect) = super::allocate_control(ui, vec2(width, ui.spacing().interact_size.y));
     let response = ui
         .interact(rect, trigger_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -150,9 +150,13 @@ pub fn dropdown_value<'a, T: PartialEq>(
     text: impl egui::IntoAtoms<'a>,
 ) -> Response {
     let mut response = dropdown_option(ui, *current == value, text);
-    if button_activated(&response) && *current != value {
-        *current = value;
-        response.mark_changed();
+    if button_activated(&response) {
+        if *current != value {
+            *current = value;
+            response.mark_changed();
+        }
+        // Keyboard and accessibility actions do not generate a pointer click.
+        ui.close();
     }
     response
 }

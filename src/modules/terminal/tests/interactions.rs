@@ -644,12 +644,15 @@ fn device_and_framing_selectors_apply_the_selected_values() {
         ("8", "7"),
         (tr!(port.none), tr!(port.even)),
         ("1", "2"),
+        (tr!(port.flow_none), tr!(port.flow_software)),
     ] {
         frame(Some(open));
         frame(None);
         frame(Some(select));
         frame(None);
     }
+    frame(Some(tr!(port.dtr)));
+    frame(Some(tr!(port.rts)));
     frame(Some(tr!(settings.timestamp)));
     frame(Some(tr!(settings.auto_scroll)));
     frame(Some(tr!(settings.append_crlf)));
@@ -659,6 +662,8 @@ fn device_and_framing_selectors_apply_the_selected_values() {
     assert_eq!(settings.data_bits, serialport::DataBits::Seven);
     assert_eq!(settings.parity, serialport::Parity::Even);
     assert_eq!(settings.stop_bits, serialport::StopBits::Two);
+    assert_eq!(settings.flow_control, serialport::FlowControl::Software);
+    assert!(settings.dtr && settings.manual_rts);
     assert!(prefs.show_timestamp && prefs.append_crlf && !prefs.auto_scroll);
     assert_eq!(
         t.run_mock_session(&app, &Default::default(), b"OK"),
@@ -666,6 +671,7 @@ fn device_and_framing_selectors_apply_the_selected_values() {
             .data_bits(serialport::DataBits::Seven)
             .parity(serialport::Parity::Even)
             .stop_bits(serialport::StopBits::Two)
+            .flow_control(serialport::FlowControl::Software)
             .timeout(Duration::from_millis(50))
     );
 }

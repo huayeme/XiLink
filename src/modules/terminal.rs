@@ -67,6 +67,9 @@ pub struct Terminal {
     data_bits: serialport::DataBits,
     parity: serialport::Parity,
     stop_bits: serialport::StopBits,
+    flow_control: serialport::FlowControl,
+    dtr: bool,
+    manual_rts: bool,
 }
 
 impl Default for Terminal {
@@ -84,6 +87,9 @@ impl Default for Terminal {
             data_bits: serialport::DataBits::Eight,
             parity: serialport::Parity::None,
             stop_bits: serialport::StopBits::One,
+            flow_control: serialport::FlowControl::None,
+            dtr: false,
+            manual_rts: false,
         }
     }
 }
@@ -201,6 +207,9 @@ impl Terminal {
             data_bits: self.data_bits,
             parity: self.parity,
             stop_bits: self.stop_bits,
+            flow_control: self.flow_control,
+            dtr: self.dtr,
+            manual_rts: self.manual_rts,
         })
     }
 
@@ -300,7 +309,7 @@ impl Terminal {
         prefs: &mut SerialPreferences,
         capture: &CapturePreferences,
     ) {
-        use serialport::{DataBits::*, Parity, StopBits};
+        use serialport::{DataBits::*, FlowControl, Parity, StopBits};
         let width = ui.available_width();
         let form = controls::CompactForm::new(ui, t, tr!(port.baud));
         let edit_w = form.field_width;
@@ -402,6 +411,34 @@ impl Terminal {
                 tr!(port.stop_bits),
                 &mut self.stop_bits,
                 &[(StopBits::One, "1"), (StopBits::Two, "2")],
+            );
+            form.select(
+                ui,
+                "flow-control",
+                tr!(port.flow),
+                &mut self.flow_control,
+                &[
+                    (FlowControl::None, tr!(port.flow_none)),
+                    (FlowControl::Hardware, tr!(port.flow_hardware)),
+                    (FlowControl::Software, tr!(port.flow_software)),
+                ],
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, controls::COMPACT_ROW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let half = (width - ui.spacing().item_spacing.x) * 0.5;
+                    controls::switch(ui, t, half, tr!(port.dtr), &mut self.dtr);
+                    if self.flow_control == FlowControl::Hardware {
+                        controls::label(ui, controls::field_label(t, tr!(port.rts)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            controls::label(ui, controls::field_label(t, tr!(port.automatic)))
+                                .on_hover_text(tr!(port.rts_auto_hint));
+                        });
+                    } else {
+                        controls::switch(ui, t, half, tr!(port.rts), &mut self.manual_rts);
+                    }
+                },
             );
         });
         let btn = if self.is_connecting() {
