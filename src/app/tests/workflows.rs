@@ -1586,7 +1586,7 @@ fn closing_settings_retries_a_recovered_directory_and_persists_it() {
 }
 
 #[test]
-fn visible_default_directory_warning_tracks_external_changes() {
+fn visible_default_directory_warning_rechecks_on_refocus_and_page_entry() {
     let root = TestDir::new();
     let path = root.0.join("data");
     fs::write(&path, b"keep").unwrap();
@@ -1595,9 +1595,20 @@ fn visible_default_directory_warning_tracks_external_changes() {
     let warning = |s: &TestUi| s.node(tr!(directory.is_file)).is_some();
     session.wait_for("invalid default directory", warning);
     fs::rename(&path, root.0.join("original")).unwrap();
+    // An external rename and ordinary repaints must not trigger another check.
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        session.render(vec![]);
+        assert!(warning(&session.screen));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    session.render(vec![egui::Event::WindowFocused(false)]);
+    session.render(vec![egui::Event::WindowFocused(true)]);
     session.wait_for("default directory recovered", |s| !warning(s));
+    session.click(tr!(settings.general));
     fs::rename(root.0.join("original"), &path).unwrap();
-    session.wait_for("default directory invalid again", warning);
+    session.click(tr!(settings.capture));
+    session.wait_for("default directory invalid on page entry", warning);
     assert!(session
         .app
         .config
@@ -1605,6 +1616,9 @@ fn visible_default_directory_warning_tracks_external_changes() {
         .capture_preferences
         .directory
         .is_empty());
+    drop(session);
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    assert!(!root.0.join("xilink.json").exists());
 }
 
 #[test]

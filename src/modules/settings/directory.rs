@@ -6,8 +6,6 @@ use xilink_i18n::tr;
 
 const CHECK_DELAY: Duration = Duration::from_millis(250);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(windows)]
-mod watch;
 const TIMED_OUT: &str = tr!(directory.timeout);
 type Check = Result<CheckedDirectory, &'static str>;
 type Status = Result<(), &'static str>;
@@ -31,8 +29,6 @@ struct Validation {
     due: Instant,
     pending: Option<Pending>,
     status: Option<Status>,
-    #[cfg(windows)]
-    watch: Option<watch::Subscription>,
 }
 
 #[derive(Default)]
@@ -83,8 +79,6 @@ impl DirectoryEdit {
                 due: if commit { now } else { now + CHECK_DELAY },
                 pending: None,
                 status: None,
-                #[cfg(windows)]
-                watch: None,
             });
         }
         let validation = self.validation.as_mut()?;
@@ -104,21 +98,16 @@ impl DirectoryEdit {
 
 impl Validation {
     fn poll(&mut self, ctx: Option<&egui::Context>) -> Option<Check> {
-        #[cfg(windows)]
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(watch::Subscription::changed)
-        {
+        let refocused = self.purpose != Purpose::Finish
+            && ctx.is_some_and(|ctx| {
+                ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)))
+            });
+        if refocused {
+            // A result queued before the user switched back may already be stale.
             self.pending = None;
-            self.watch = None;
-            self.due = Instant::now();
-            if let Err(reason) = self.start(ctx) {
-                return Some(Err(reason));
-            }
         }
         if self.pending.is_none() {
-            if self.status.is_some() {
+            if self.status.is_some() && !refocused {
                 return None;
             }
             if let (Some(ctx), Some(delay)) = (ctx, self.due.checked_duration_since(Instant::now()))
@@ -153,30 +142,19 @@ impl Validation {
         self.pending = None;
         Some(if expired { Err(TIMED_OUT) } else { result })
     }
+
     fn start(&mut self, ctx: Option<&egui::Context>) -> Result<(), &'static str> {
         let input = self.input.clone();
         let default = self.default.clone();
         let (tx, rx) = flume::bounded(1);
         let wake = ctx.cloned().map(Wake::from);
         let deadline = Instant::now() + CHECK_TIMEOUT;
-        #[cfg(windows)]
-        let listener = if self.purpose != Purpose::Finish && wake.is_some() {
-            watch::subscribe(&mut self.watch)
-        } else {
-            None
-        };
         std::thread::Builder::new()
             .name("capture-directory-check".into())
             .spawn(move || {
-                #[cfg(windows)]
-                let watch = listener.and_then(|listener| listener.arm(&input, &default));
                 let _ = tx.send(CheckedDirectory::validate(input, &default));
                 if let Some(wake) = wake {
                     wake.now();
-                    #[cfg(windows)]
-                    if let Some(watch) = watch {
-                        watch.wait(&wake);
-                    }
                 }
             })
             .map_err(|_| tr!(directory.check_failed))?;
@@ -266,27 +244,49 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[test]
-    fn an_old_pending_result_cannot_reject_the_next_directory() {
-        let root = TestDir::new();
-        let previous = root.0.join("previous").to_str().unwrap().to_owned();
-        let (late, rx) = flume::bounded(1);
-        let mut edit = DirectoryEdit {
-            draft: Some(previous.clone()),
+    fn pending_commit(root: &TestDir, deadline: Instant) -> (DirectoryEdit, flume::Sender<Check>) {
+        let input = root.0.join("candidate").to_str().unwrap().to_owned();
+        let (tx, rx) = flume::bounded(1);
+        let edit = DirectoryEdit {
+            draft: Some(input.clone()),
             validation: Some(Validation {
-                input: previous,
+                input,
                 default: root.0.clone(),
                 purpose: Purpose::Commit,
                 due: Instant::now(),
-                pending: Some(Pending {
-                    rx,
-                    deadline: Instant::now() + CHECK_TIMEOUT,
-                }),
+                pending: Some(Pending { rx, deadline }),
                 status: None,
-                #[cfg(windows)]
-                watch: None,
             }),
         };
+        (edit, tx)
+    }
+
+    #[test]
+    fn refocusing_rechecks_a_directory_before_accepting_a_queued_success() {
+        let root = TestDir::new();
+        let (mut edit, reply) = pending_commit(&root, Instant::now() + CHECK_TIMEOUT);
+        let path = edit.text("").to_owned();
+        let valid = CheckedDirectory::validate(path.clone(), &root.0).unwrap();
+        reply.send(Ok(valid)).unwrap();
+        std::fs::write(path, b"keep").unwrap();
+        let mut saved = ConfigStore::default();
+        crate::modules::test_ui::TestUi::new().frame(
+            vec![egui::Event::WindowFocused(true)],
+            |ui| {
+                edit.update(Some(ui.ctx()), &mut saved, &root.0, Purpose::Commit);
+            },
+        );
+        assert_eq!(
+            edit.update(None, &mut saved, &root.0, Purpose::Commit),
+            Some(Err(tr!(directory.is_file)))
+        );
+        assert!(saved.get().capture_preferences.directory.is_empty());
+    }
+
+    #[test]
+    fn an_old_pending_result_cannot_reject_the_next_directory() {
+        let root = TestDir::new();
+        let (mut edit, late) = pending_commit(&root, Instant::now() + CHECK_TIMEOUT);
         let mut saved = ConfigStore::default();
         let next = root.0.join("next").to_str().unwrap().to_owned();
         edit.replace(next.clone());
@@ -302,24 +302,7 @@ mod tests {
     #[test]
     fn pending_validation_never_overwrites_the_previous_value_on_timeout() {
         let root = TestDir::new();
-        let path = root.0.join("slow").to_str().unwrap().to_owned();
-        let (late, rx) = flume::bounded(1);
-        let mut edit = DirectoryEdit {
-            draft: Some(path.clone()),
-            validation: Some(Validation {
-                input: path,
-                default: root.0.clone(),
-                purpose: Purpose::Commit,
-                due: Instant::now(),
-                pending: Some(Pending {
-                    rx,
-                    deadline: Instant::now(),
-                }),
-                status: None,
-                #[cfg(windows)]
-                watch: None,
-            }),
-        };
+        let (mut edit, late) = pending_commit(&root, Instant::now());
         let mut saved = ConfigStore::default();
         assert!(matches!(
             edit.update(

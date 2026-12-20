@@ -41,9 +41,9 @@ cargo test --locked --workspace picking_the_same_directory
 
 输入时的检查只能解释当时的状态。编辑预览、离开输入框提交、切页或退出收尾分别校验。只有当前提交请求检查通过才能更新配置。分别测“有效变无效”和“无效变有效”，前者保留原配置，后者允许提交。[`committing_rechecks_both`](../src/modules/settings/directory.rs)
 
-### 03　页面停着不动，警告一直不更新 · 修复
+### 03　保存目录何时重新检查 · 取舍
 
-编辑预检延迟 250 毫秒。自动保存页可见时，Windows 通知上级目录发生变化后重新校验。离开页面或更换路径时停止监听。把默认目录位置的文件移走再放回，确认警告自行消失、再次出现，期间不按键也不切页。[`visible_default_directory_warning`](../src/app/tests/workflows.rs)
+进入自动保存页、切回该窗口或重新选择目录时检查路径，手动输入时等待 250 毫秒再预检。每次检查结束后线程退出，不持续监听上级目录。复查时把占用默认路径的文件移走，停留在页面时提示保持不变，切回窗口后消失。切页再返回时也应重新检查。[`visible_default_directory_warning`](../src/app/tests/workflows.rs)
 
 ### 04　提示“检查保存目录超时”后，旧结果迟到 · 修复
 

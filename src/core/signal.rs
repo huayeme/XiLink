@@ -30,7 +30,7 @@ impl Signal {
         }
     }
 
-    // True only if the device or directory fired before cancellation or the deadline.
+    // True only if the device signaled before cancellation or the deadline.
     pub(crate) fn wait(
         &self,
         other: Option<&impl AsRawHandle>,
