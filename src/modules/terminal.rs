@@ -555,6 +555,9 @@ impl Terminal {
         controls::panel(ui, t, rects.sidebar, "connection", |ui| {
             ui.horizontal(|ui| controls::heading(ui, t, Icon::Sliders, tr!(port.title)));
             controls::divider(ui, t);
+            // The scroll margin is part of the 8-point gap below this divider.
+            // Counting it twice makes the sidebar scroll at the default window height.
+            ui.add_space(-f32::from(ui.spacing().scroll.content_margin.top));
             controls::vertical_scroll_area()
                 .id_salt("settings")
                 .min_scrolled_height(0.)

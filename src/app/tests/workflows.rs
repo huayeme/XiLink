@@ -269,6 +269,9 @@ fn spacing_between_controls_in_the_terminal() {
             assert_eq!(pair[1].x0 - pair[0].x1, 8.);
         }
         let split = ui.bounds(tr!(layout.resize_sidebar));
+        // Measure from the title row, not the shorter text inside it.
+        let title_bottom = split.y0 + 1. + 12. + 32.;
+        assert_eq!(fields[0].y0 - title_bottom, 8. + 1. + 8.);
         let sent = ui
             .nodes()
             .find(|n| n.role() == Role::Label && n.label().or(n.value()) == Some(tr!(stats.sent)))
@@ -293,6 +296,25 @@ fn spacing_between_controls_in_the_terminal() {
             // Two points inside the segmented control, then two gaps and a divider.
             assert_eq!(action.x0 - format.x1, 2. + 8. + 1. + 8.);
         }
+    }
+}
+
+#[test]
+fn serial_settings_scroll_only_when_the_window_is_too_short() {
+    let root = TestDir::new();
+    let mut s = Session::start(&root);
+    s.screen.use_app_font();
+    // Include the 16-point shadow on each side of the visible window.
+    for (height, expected) in [(800., false), (720., true), (800., false)] {
+        s.resize(1280. + 32., height + 32.);
+        // Let the scrollbar finish animating after the resize.
+        s.wait_for(&format!("sidebar scrollbar at height {height}"), |ui| {
+            let sidebar_right = ui.bounds(tr!(layout.resize_sidebar)).x0;
+            ui.nodes().any(|node| {
+                node.role() == Role::ScrollBar
+                    && node.bounds().is_some_and(|rect| rect.x1 <= sidebar_right)
+            }) == expected
+        });
     }
 }
 
