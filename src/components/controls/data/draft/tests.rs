@@ -2,6 +2,40 @@ use super::*;
 use xilink_i18n::tr;
 
 #[test]
+fn resizing_reuses_native_crlf_layout_only_while_the_width_is_frozen() {
+    let ctx = egui::Context::default();
+    let theme = ThemeConfig::default();
+    ctx.run_ui(Default::default(), |ui| {
+        theme.apply(ui);
+        let id = ui.make_persistent_id("crlf-resize");
+        let height = super::super::data_row_height(ui);
+        let render = |text: &str, width| {
+            let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width, 150.));
+            layout(ui, id, text, &theme, width, height, viewport)
+        };
+        let cached = || ctx.data(|d| d.get_temp::<Option<CachedDraft>>(id).flatten());
+        let mut text = "AA 01 23 FF\r\n".repeat(800);
+        render(&text, 620.);
+        assert!(cached().is_none());
+        ctx.set_dragged_id(Id::unique("splitter"));
+        let first = render(&text, 580.);
+        assert!(Arc::ptr_eq(&first, &cached().unwrap().galley));
+        assert!(Arc::ptr_eq(&first, &render(&text, 400.)));
+        text.replace_range(..2, "AB");
+        let edited = render(&text, 360.);
+        assert_eq!(edited.text(), text);
+        assert_eq!(edited.job.wrap.max_width, 620.);
+        ctx.stop_dragging();
+        let released = render(&text, 360.);
+        assert_eq!(released.job.wrap.max_width, 360.);
+        assert_eq!(released.text(), text);
+        assert!(cached().is_none());
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
 fn dragging_reuses_long_draft_layout_until_release() {
     let ctx = egui::Context::default();
     let theme = ThemeConfig::default();

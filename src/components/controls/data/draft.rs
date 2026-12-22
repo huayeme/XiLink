@@ -15,8 +15,13 @@ struct WrapWidth(f32);
 #[derive(Clone)]
 struct CachedDraft {
     samples: Arc<Galley>,
-    visible: Range<usize>,
     galley: Arc<Galley>,
+    fixed: Option<FixedLayout>,
+}
+
+#[derive(Clone)]
+struct FixedLayout {
+    visible: Range<usize>,
     positions: Vec<Column>,
 }
 
@@ -31,7 +36,8 @@ pub(super) fn layout(
 ) -> Arc<Galley> {
     let mut format = TextFormat::simple(data_font(theme), theme.text_color);
     format.line_height = Some(height);
-    let mut width = width.round();
+    let requested_width = width.round();
+    let mut width = requested_width;
     if text.len() >= LARGE_DRAFT {
         let dragging = ui.ctx().dragged_id().is_some();
         width = ui.data_mut(|data| {
@@ -60,49 +66,58 @@ pub(super) fn layout(
     let first = (viewport.top() / row_height).floor() as usize;
     let last = (viewport.bottom() / row_height).ceil() as usize;
     let visible = first.saturating_sub(2)..last + 2;
-    let mut cached = cached.filter(|c| Arc::ptr_eq(&c.samples, &samples));
+    // Native jobs own a full copy of the text. Reuse their galley only while
+    // width is frozen, leaving normal paragraph caching to egui during edits.
+    let resizing = width != requested_width;
+    let mut cached =
+        cached.filter(|c| Arc::ptr_eq(&c.samples, &samples) && (resizing || c.fixed.is_some()));
     if let Some(old) = &mut cached {
         if old.galley.job.wrap.max_width == width && old.galley.text() == text {
-            if old.visible != visible {
+            if let Some(fixed) = old.fixed.as_mut().filter(|f| f.visible != visible) {
                 update_visible(
                     Arc::make_mut(&mut old.galley),
-                    old.visible.clone(),
+                    fixed.visible.clone(),
                     &visible,
                 );
-                old.visible = visible;
+                fixed.visible = visible;
             }
             let galley = old.galley.clone();
             ui.data_mut(|d| d.insert_temp(id, cached));
             return galley;
         }
     }
-    if !text.bytes().all(|b| matches!(b, b' '..=b'~' | b'\n')) {
-        return native();
-    }
-    let mut positions = cached
-        .as_mut()
-        .map(|v| std::mem::take(&mut v.positions))
+    let (mut positions, previous) = cached
+        .and_then(|c| {
+            let fixed = c.fixed?;
+            Some((fixed.positions, Arc::try_unwrap(c.galley).ok()))
+        })
         .unwrap_or_default();
-    let previous = cached.and_then(|c| Arc::try_unwrap(c.galley).ok());
-    let Some(mut galley) = wrap(
-        text,
-        &samples,
-        format.clone(),
-        width,
-        &mut positions,
-        previous,
-    ) else {
-        return native();
+    let wrapped = if text.bytes().all(|b| matches!(b, b' '..=b'~' | b'\n')) {
+        wrap(
+            text,
+            &samples,
+            format.clone(),
+            width,
+            &mut positions,
+            previous,
+        )
+    } else {
+        None
     };
-    update_visible(&mut galley, 0..0, &visible);
-    let galley = Arc::new(galley);
+    let (galley, fixed) = match wrapped {
+        Some(mut galley) => {
+            update_visible(&mut galley, 0..0, &visible);
+            (Arc::new(galley), Some(FixedLayout { visible, positions }))
+        }
+        None if resizing => (native(), None),
+        None => return native(),
+    };
     ui.data_mut(|d| {
         d.insert_temp(
             id,
             Some(CachedDraft {
                 samples,
-                visible,
-                positions,
+                fixed,
                 galley: galley.clone(),
             }),
         )
