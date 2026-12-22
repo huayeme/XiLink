@@ -20,6 +20,8 @@ pub struct ThemeConfig {
     pub(crate) shadow_color: Color32,
     pub(crate) scrollbar_color: Color32,
     pub(crate) accent_color: Color32,
+    // Keep colored glyphs independent of control fills, focus rings and text selection.
+    pub(crate) icon_color: Color32,
     pub(crate) primary_fill: Color32,
     pub(crate) danger_fill: Color32,
     pub(crate) control_color: Color32,
@@ -50,16 +52,17 @@ impl ThemeConfig {
             Appearance::Light => Self::default(),
             Appearance::Dark => Self {
                 appearance,
-                bg_color: Color32::from_rgb(22, 25, 30),
-                surface_color: Color32::from_rgb(32, 37, 44),
-                text_color: Color32::from_rgb(232, 237, 244),
-                border_color: Color32::from_rgba_unmultiplied(157, 170, 187, 66),
+                bg_color: Color32::from_gray(21),
+                surface_color: Color32::from_gray(32),
+                text_color: Color32::from_gray(236),
+                border_color: Color32::from_white_alpha(38),
                 shadow_color: Color32::from_black_alpha(115),
-                scrollbar_color: Color32::from_rgb(129, 144, 162),
-                accent_color: Color32::from_rgb(132, 184, 252),
-                primary_fill: Color32::from_rgb(33, 103, 218),
-                danger_fill: Color32::from_rgb(195, 56, 68),
-                control_color: Color32::from_rgb(46, 53, 64),
+                scrollbar_color: Color32::from_gray(145),
+                accent_color: Color32::from_gray(248),
+                icon_color: Color32::from_rgb(132, 184, 252),
+                primary_fill: Color32::from_gray(235),
+                danger_fill: Color32::from_gray(86),
+                control_color: Color32::from_gray(49),
                 positive_color: Color32::from_rgb(100, 207, 165),
                 danger_color: Color32::from_rgb(255, 133, 129),
                 close_color: Color32::from_rgb(255, 133, 129),
@@ -105,17 +108,18 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             appearance: Appearance::Light,
-            overlay_color: Color32::from_rgba_unmultiplied(24, 33, 51, 68),
-            bg_color: Color32::from_rgb(244, 246, 249),
-            surface_color: Color32::from_rgb(255, 255, 255),
-            text_color: Color32::from_rgb(29, 35, 47),
+            overlay_color: Color32::from_black_alpha(58),
+            bg_color: Color32::from_gray(245),
+            surface_color: Color32::WHITE,
+            text_color: Color32::from_gray(33),
             border_color: Color32::from_rgba_premultiplied(0, 0, 0, 25),
             shadow_color: Color32::from_rgba_premultiplied(0, 0, 0, 38),
-            scrollbar_color: Color32::from_rgb(170, 179, 194),
-            accent_color: Color32::from_rgb(11, 102, 220),
-            primary_fill: Color32::from_rgb(11, 102, 220),
-            danger_fill: Color32::from_rgb(195, 48, 61),
-            control_color: Color32::from_rgb(242, 245, 249),
+            scrollbar_color: Color32::from_gray(171),
+            accent_color: Color32::from_gray(20),
+            icon_color: Color32::from_rgb(11, 102, 220),
+            primary_fill: Color32::from_gray(36),
+            danger_fill: Color32::from_gray(83),
+            control_color: Color32::from_gray(246),
             positive_color: Color32::from_rgb(17, 129, 88),
 
             corner_proportion: 0.72,
@@ -259,6 +263,7 @@ fn apply_theme(ui: &mut Ui, t: &ThemeConfig) {
         .to_opaque()
         .lerp_to_gamma(t.accent_color.to_opaque(), 0.32);
     visuals.selection.stroke.color = t.text_color;
+    visuals.text_cursor.stroke.color = t.accent_color;
     visuals.hyperlink_color = t.accent_color;
     visuals.override_text_color = Some(t.text_color);
     visuals.weak_text_color = Some(muted(t));
@@ -350,4 +355,33 @@ pub(crate) fn setup_custom_fonts(ctx: &egui::Context, font: Option<&'static [u8]
     };
     fonts.families.insert(window_title_family(), titles);
     ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_themes_use_neutral_surfaces_and_controls() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let t = ThemeConfig::for_appearance(appearance);
+            for color in [
+                t.bg_color,
+                t.surface_color,
+                t.control_color,
+                t.text_color,
+                t.border_color,
+                t.scrollbar_color,
+                t.overlay_color,
+                t.accent_color,
+                t.primary_fill,
+                t.danger_fill,
+            ] {
+                assert_eq!(color.r(), color.g(), "{appearance:?} {color:?}");
+                assert_eq!(color.g(), color.b(), "{appearance:?} {color:?}");
+            }
+            assert!(t.icon_color.b() > t.icon_color.r());
+            assert!(t.primary_fill.r().abs_diff(t.surface_color.r()) > 150);
+        }
+    }
 }

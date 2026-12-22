@@ -127,12 +127,11 @@ impl<'a> Button<'a> {
         } else if !response.enabled() {
             (t.control_color, muted(t).gamma_multiply(0.70), Stroke::NONE)
         } else if solid {
-            let base = if self.variant == ButtonVariant::Danger {
-                t.danger_fill
+            if self.variant == ButtonVariant::Danger {
+                (t.danger_fill, Color32::WHITE, Stroke::NONE)
             } else {
-                t.primary_fill
-            };
-            (base, Color32::WHITE, Stroke::NONE)
+                (t.primary_fill, t.surface_color, Stroke::NONE)
+            }
         } else {
             (t.control_color, t.text_color, t.outline(response, false))
         };
@@ -326,7 +325,7 @@ impl<'a> IconButton<'a> {
             if !response.enabled() {
                 muted(t).gamma_multiply(0.55)
             } else if active || response.hovered() || response.has_focus() {
-                t.accent_color
+                t.icon_color
             } else {
                 muted(t)
             },
@@ -423,7 +422,7 @@ fn switch_response(
             StrokeKind::Inside,
         );
     }
-    let thumb = Color32::WHITE;
+    let thumb = Color32::WHITE.lerp_to_gamma(t.surface_color, a);
     ui.painter()
         .circle_filled(center + vec2(12. * a - 6., 0.), 7., thumb);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

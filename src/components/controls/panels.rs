@@ -100,7 +100,7 @@ pub fn empty_state(ui: &Ui, t: &ThemeConfig, area: Rect, icon: Icon, title: &str
         let radius = 32.;
         let center = title_center - egui::vec2(0., title.size().y * 0.5 + ROW_GAP + radius);
         p.circle_filled(center, radius, t.accent_color.gamma_multiply(0.08));
-        icon.paint(p, center, 32., t.accent_color);
+        icon.paint(p, center, 32., t.icon_color);
     }
     super::paint_centered_text(p, title_center, egui::Align::Center, title, t.text_color);
     if large {

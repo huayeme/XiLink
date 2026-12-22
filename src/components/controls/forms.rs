@@ -31,7 +31,7 @@ pub fn form_group(
                     ui,
                     icon,
                     17.,
-                    theme.accent_color,
+                    theme.icon_color,
                     text,
                     egui::TextWrapMode::Truncate,
                 );

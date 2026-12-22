@@ -290,7 +290,7 @@ impl TitleBar<'_> {
         tools_painter.multiply_opacity(opacity);
         controls::tool_background(&tools_painter, theme, rect, &response, self.active);
         let color = if self.active || response.hovered() {
-            theme.accent_color
+            theme.icon_color
         } else {
             theme.text_color
         };

@@ -12,7 +12,7 @@ use xilink_i18n::tr;
 #[cfg(test)]
 mod tests;
 
-const MIN_SIZE: egui::Vec2 = egui::vec2(760., 480.);
+const MIN_SIZE: egui::Vec2 = egui::vec2(760., 500.);
 const BASE_SIZE: egui::Vec2 = egui::vec2(800., 500.);
 const MAX_SIZE: egui::Vec2 = egui::vec2(960., 600.);
 const TABS_BELOW: f32 = 720.;
@@ -21,9 +21,14 @@ const NAV_ICON_SIZE: f32 = 17.;
 
 fn dialog_size(ctx: &egui::Context) -> egui::Vec2 {
     let (window, _) = visual_bounds(ctx);
-    // Scale from 800 x 500 at 1280 x 800. Height limits growth on wide displays.
+    // Keep the 16:10 sizing grid and the height limit on wide displays.
     let scale = (window.width() / DEFAULT_VISUAL_SIZE.x).min(window.height() * 0.75 / BASE_SIZE.y);
-    let preferred = (BASE_SIZE * scale / 10.).round() * 10.;
+    let mut preferred = (BASE_SIZE * scale / 10.).round() * 10.;
+    // At 800 points wide the proportional previews and scaled text need up to
+    // 421 points of body space. A 500-point dialog provides only 418.
+    if preferred.x >= BASE_SIZE.x {
+        preferred.y = preferred.y.max(510.);
+    }
     let available = (ctx.content_rect().size() - egui::vec2(72., 64.)).max(egui::Vec2::ZERO);
     preferred
         .clamp(MIN_SIZE, MAX_SIZE)
@@ -290,7 +295,7 @@ fn navigation_item(
             ui.painter(),
             egui::pos2(rect.left() + INLINE_GAP + NAV_ICON_SIZE * 0.5, center_y),
             NAV_ICON_SIZE,
-            color,
+            if selected { theme.icon_color } else { color },
         );
     }
     let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);

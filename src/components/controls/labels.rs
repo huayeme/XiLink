@@ -58,7 +58,7 @@ pub fn heading(ui: &mut Ui, t: &ThemeConfig, glyph: Icon, label: &str) -> Respon
         ui,
         glyph,
         19.,
-        t.accent_color,
+        t.icon_color,
         title(t, label),
         egui::TextWrapMode::Extend,
     )
@@ -79,7 +79,7 @@ pub fn metric_row(
     hint: &str,
 ) {
     let color = match tone {
-        Tone::Accent => t.accent_color,
+        Tone::Accent => t.icon_color,
         Tone::Positive => t.positive_color,
     };
     ui.horizontal_wrapped(|ui| {

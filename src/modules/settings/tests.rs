@@ -195,17 +195,17 @@ fn settings_dialog_resizes_and_recenters_while_open() {
     let mut cfg = state();
     let (tx, _events) = crate::core::events::record_notices();
     for (width, height, maximized, expected) in [
-        (1312., 832., false, egui::vec2(800., 500.)),
+        (1312., 832., false, egui::vec2(800., 510.)),
         (1920., 1032., true, egui::vec2(960., 600.)),
         (2560., 1568., true, egui::vec2(960., 600.)),
         (3840., 2112., true, egui::vec2(960., 600.)),
         (1536., 816., true, egui::vec2(960., 600.)),
-        (992., 632., false, egui::vec2(760., 480.)),
-        (1280., 672., true, egui::vec2(800., 500.)),
+        (992., 632., false, egui::vec2(760., 500.)),
+        (1280., 672., true, egui::vec2(800., 510.)),
         (2560., 720., true, egui::vec2(860., 540.)),
-        (832., 592., false, egui::vec2(760., 480.)),
+        (832., 592., false, egui::vec2(760., 500.)),
         (640., 480., false, egui::vec2(560., 410.)),
-        (1312., 832., false, egui::vec2(800., 500.)),
+        (1312., 832., false, egui::vec2(800., 510.)),
     ] {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
         let mut input = egui::RawInput {

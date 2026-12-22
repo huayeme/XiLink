@@ -2,7 +2,7 @@ use super::{
     compact_heading, divider, field_height, field_label, scroll_area, validation_hint,
     vertical_scroll_area, TOOL_SIZE,
 };
-use crate::theme::{data_font, line, COMPACT_GAP, DATA_ROW_GAP, SCROLL_INSET};
+use crate::theme::{data_font, line, muted, COMPACT_GAP, DATA_ROW_GAP, SCROLL_INSET};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Layout, Rect, Response, Sense, TextStyle, Ui, UiBuilder};
 
@@ -452,11 +452,7 @@ impl<K: Ord> DataView<K> {
                 if text.is_empty() {
                     ui.allocate_exact_size(egui::vec2(2., row_h), egui::Sense::hover());
                 } else {
-                    let color = if highlighted {
-                        t.accent_color
-                    } else {
-                        t.text_color
-                    };
+                    let color = if highlighted { muted(t) } else { t.text_color };
                     let font = data_font(t);
                     let (offset, shown, width) = if text.len() > 4096 {
                         visible_columns(ui, &font, text)

@@ -559,14 +559,36 @@ fn wide_window_gives_extra_space_to_the_terminal() {
 }
 
 #[test]
+fn appearance_settings_scroll_only_when_space_is_limited() {
+    let root = TestDir::new();
+    let mut session = Session::start(&root);
+    session.screen.use_app_font();
+    session.click(tr!(settings.title));
+    for (width, height, scroll) in [
+        (1280., 800., false),
+        (800., 560., false),
+        (700., 560., true),
+        (1280., 800., false),
+    ] {
+        session.resize(width + 32., height + 32.);
+        // Ignore scrollbars in the workbench behind the dialog.
+        session.wait_for(&format!("appearance scrollbar at {width}x{height}"), |ui| {
+            ui.nodes()
+                .any(|node| node.role() == Role::ScrollBar && !node.is_disabled())
+                == scroll
+        });
+    }
+}
+
+#[test]
 fn wide_window_keeps_both_appearance_cards_in_proportion() {
     let root = TestDir::new();
     let mut session = Session::start(&root);
     session.click(tr!(settings.title));
     for (size, dialog_height) in [
         (egui::vec2(2560., 1568.), 600.),
-        (egui::vec2(1312., 832.), 500.),
-        (egui::vec2(832., 592.), 480.),
+        (egui::vec2(1312., 832.), 510.),
+        (egui::vec2(832., 592.), 500.),
     ] {
         session.screen.resize(size);
         session.render(vec![]);
