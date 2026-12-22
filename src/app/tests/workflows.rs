@@ -1383,6 +1383,30 @@ fn ordered_input_directory_only_saves_confirmed_text() {
 }
 
 #[test]
+fn split_hex_byte_blocks_send_and_preserves_the_draft() {
+    let root = TestDir::new();
+    let records = TestDir::new();
+    let mut session = Session::start(&root);
+    session.start_recording(&root, &records);
+    session.click_nth(tr!(settings.hex), 1);
+    session.edit("", "4 1");
+    session.assert_send_enabled(false);
+    session.select_input(Role::MultilineTextInput, "4 1");
+    session.render(vec![shortcut(true), shortcut(false)]);
+    session.render(vec![]);
+    assert!(session.screen.node(tr!(draft.odd_hex)).is_some());
+    assert!(session.screen.node("4 1").is_some());
+    session.edit("4 1", "41 54");
+    session.assert_send_enabled(true);
+    session.click(tr!(draft.send));
+    session.wait_for("corrected HEX sent", |ui| {
+        ui.node(&tr!(stats.byte_count, bytes = 2)).is_some()
+    });
+    drop(session);
+    assert_eq!(records.recorded_bytes().tx, b"AT");
+}
+
+#[test]
 fn shortcut_validates_and_captures_only_hex_entered_before_the_keypress() {
     use egui::Event;
     let root = TestDir::new();

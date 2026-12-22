@@ -199,38 +199,32 @@ fn utf8_boundary(bytes: &[u8], at: usize) -> usize {
     }
 }
 
-fn hex_digits(value: &str) -> impl Iterator<Item = char> + '_ {
-    value.chars().filter(|ch| !ch.is_whitespace())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HexError {
     InvalidDigit,
     OddLength,
 }
 
-pub(super) fn validate_hex(value: &str) -> Result<(), HexError> {
-    let mut count = 0usize;
-    for digit in hex_digits(value) {
-        if !digit.is_ascii_hexdigit() {
-            return Err(HexError::InvalidDigit);
+fn for_each_hex_byte(value: &str, mut emit: impl FnMut(u8)) -> Result<(), HexError> {
+    for group in value.split_whitespace() {
+        let mut digits = group.chars();
+        while let Some(high) = digits.next() {
+            let high = high.to_digit(16).ok_or(HexError::InvalidDigit)?;
+            let low = digits.next().ok_or(HexError::OddLength)?;
+            let low = low.to_digit(16).ok_or(HexError::InvalidDigit)?;
+            emit((high * 16 + low) as u8);
         }
-        count += 1;
-    }
-    if !count.is_multiple_of(2) {
-        return Err(HexError::OddLength);
     }
     Ok(())
 }
 
+pub(super) fn validate_hex(value: &str) -> Result<(), HexError> {
+    for_each_hex_byte(value, |_| {})
+}
+
 pub(super) fn parse_hex(value: &str) -> Result<Vec<u8>, HexError> {
-    validate_hex(value)?;
-    let mut digits = hex_digits(value);
     let mut bytes = Vec::new();
-    while let Some(high) = digits.next() {
-        let low = digits.next().expect("validated even number of HEX digits");
-        bytes.push((high.to_digit(16).unwrap() * 16 + low.to_digit(16).unwrap()) as u8);
-    }
+    for_each_hex_byte(value, |byte| bytes.push(byte))?;
     Ok(bytes)
 }
 
@@ -536,6 +530,24 @@ fn build_log_lines(packets: &[&Packet], mode: DisplayMode, timestamp: bool) -> V
 mod tests {
     use super::*;
     use xilink_i18n::tr;
+
+    #[test]
+    fn hex_whitespace_may_separate_bytes_but_never_split_one() {
+        for input in [
+            "1 2",
+            "1 2 3 4",
+            "AA B C DD",
+            "ABC\tD",
+            "F\r\n0",
+            "a\u{3000}b",
+        ] {
+            assert_eq!(validate_hex(input), Err(HexError::OddLength), "{input:?}");
+            assert_eq!(parse_hex(input), Err(HexError::OddLength), "{input:?}");
+        }
+        let input = "  0102\tAB  cd\r\n00\u{3000}ff ";
+        assert_eq!(validate_hex(input), Ok(()));
+        assert_eq!(parse_hex(input).unwrap(), [1, 2, 0xab, 0xcd, 0, 0xff]);
+    }
 
     fn lines(cache: &mut LogCache, packets: &[Packet], mode: DisplayMode) -> Vec<String> {
         cache

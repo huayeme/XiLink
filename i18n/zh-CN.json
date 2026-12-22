@@ -183,7 +183,7 @@
     "hint_text": "输入 UTF-8 文本，按 Ctrl + Enter 发送",
     "sending": "发送中…",
     "invalid_hex": "包含无效的 HEX 字符",
-    "odd_hex": "HEX 字符数必须为偶数"
+    "odd_hex": "每个 HEX 字节请写满两位，如 01 02"
   },
   "status": {
     "previous_failed": "串口未打开 · 上次自动保存失败",
