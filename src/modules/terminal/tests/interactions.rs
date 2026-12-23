@@ -374,7 +374,7 @@ fn copy_preserves_long_lines_and_real_line_breaks() {
 #[test]
 fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
     let mut screen = TestUi::new();
-    let (app, _notices) = crate::core::events::record_notices();
+    let (app, notices) = crate::core::events::record_notices();
     let (events, bg_rx) = serial::event_channel(Wake::default());
     let mut t = Terminal {
         connection: Connection::mock(ConnectionState::Closed, bg_rx, None),
@@ -412,6 +412,18 @@ fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
         .iter()
         .any(|c| matches!(c, OutputCommand::CopyText(s) if s == "first\nsecond")));
     frame(&mut t, Some(tr!(records.clear)));
+    for expected in [
+        tr!(records.paused_notice),
+        tr!(records.copied),
+        tr!(records.resumed),
+        tr!(records.copied),
+        tr!(records.cleared),
+    ] {
+        let notice = notices.try_recv().unwrap();
+        assert!(!notice.is_error);
+        assert_eq!(notice.text, expected);
+    }
+    assert!(notices.is_empty());
     assert!(t.records.packets().0.is_empty() && t.records.packets().1.is_empty());
     assert_eq!(t.records.totals().0, 0);
     assert!(t.records.lines().is_empty());
@@ -442,9 +454,7 @@ fn open_button_starts_the_worker_and_receives_from_the_selected_device() {
     screen.frame(vec![screen.click(tr!(port.open))], frame);
     assert!(t.is_connecting());
     t.on_exit(&app);
-    assert!(
-        matches!(notices.try_recv(), Ok(crate::core::events::Notice { text, is_error: false }) if text.contains("mock"))
-    );
+    assert!(notices.is_empty());
     assert_eq!(t.connection.state(), ConnectionState::Closed);
     t.records.refresh_rx_display(Default::default());
     assert_eq!(t.records.lines()[0].text(), "ready");

@@ -2,7 +2,6 @@ use super::format_choice;
 use crate::core::config::{CapturePreferences, SerialPreferences};
 use crate::core::events::{Notices, Wake};
 use eframe::egui;
-use std::sync::Arc;
 use xilink_i18n::tr;
 use xilink_ui::{controls, controls::Status, Icon, PanelLimit, ThemeConfig, ThreePanelLayout};
 
@@ -263,7 +262,7 @@ impl Terminal {
                     (Some(error), Some(draft)) => app_tx.error(format!("{error}\n{draft}")),
                     (Some(error), None) | (None, Some(error)) => app_tx.error(error),
                     (None, None) if previous == ConnectionState::Closing => {
-                        app_tx.info(tr!(serial.closed))
+                        tracing::debug!(target: "serial", "{}", tr!(serial.closed))
                     }
                     _ => {}
                 }
@@ -271,8 +270,18 @@ impl Terminal {
         });
     }
 
-    pub(crate) fn capture_error(&self) -> Option<&Arc<str>> {
+    fn capture_error(&self) -> Option<&str> {
         self.connection.capture_error()
+    }
+
+    pub(crate) fn present_status(&mut self) -> (Status, &'static str, Option<&str>) {
+        let (level, hint) = self.status_bar_hint();
+        let reason = if matches!(level, Status::Error) {
+            self.connection.present_capture_error()
+        } else {
+            None
+        };
+        (level, hint, reason)
     }
 
     pub fn status_bar_hint(&self) -> (Status, &'static str) {

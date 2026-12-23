@@ -103,7 +103,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 16　应该在页面里提示，还是弹 Toast · 取舍
 
-看用户下一步要做什么。刚完成复制、刷新、开关串口，用全局 Toast 给一次反馈。需要用户改正的目录和数字，在对应字段旁指出原因。连接是否仍在通信、保存是否已经停止，由状态栏持续说明。让 Toast 消失后，检查用户能否判断当前状态。[`status_bar_is_readable`](../src/app/tests/workflows.rs) · [`invalid_segment_limits_explain`](../src/modules/settings/tests.rs)
+同一件事只在一个地方显示。状态栏持续显示串口连接、自动保存和配置异常，正常开关串口不弹 Toast。复制、清空、刷新等一次性操作用 Toast 反馈。需要用户改正的目录和数字，在对应字段旁指出原因。[`serial_status_and_action`](../src/app/tests/workflows.rs) · [`invalid_segment_limits_explain`](../src/modules/settings/tests.rs)
 
 ### 17　后一条 Toast 覆盖前一条，多行提示短暂压住标题 · 取舍
 
@@ -115,11 +115,11 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 19　重新连接后，配置保存错误也被清掉 · 防回归
 
-收发文件写入失败与配置写入失败可以共用一个展示区域，各自保留来源和过期时间。让两者同时出现，再成功重连，只撤下旧连接的保存提示。两种先后过期顺序都要测。[`simultaneous_capture_and_config`](../src/app/tests/workflows.rs) · [`two_error_sources`](../src/components/toast.rs)
+自动保存与配置写入同时失败时，状态栏同时标记两项异常，悬停可查看各自的原因。重连后只撤下旧连接的保存提示，配置写入成功后再撤下配置异常。[`simultaneous_capture_and_config`](../src/app/tests/workflows.rs)
 
 ### 20　快速重连后，上次保存失败漏报、重复报或算到新连接 · 修复
 
-串口关闭时，旧文件可能还在写。每次连接持有自己的 `CaptureReport`，每个任务只发布一次最终结果。连接模块在同一轮界面更新里读取一次，已报告的结果不重播。旧任务收尾失败时标明此前串口，新连接的状态保持独立。分别让失败发生在重连前、重连后和处理完事件即将重连时。[`previous_capture_failure`](../src/modules/terminal/serial/tests.rs) · [`a_failure_seen_between`](../src/modules/terminal/serial/tests.rs) · [`a_delivered_failure`](../src/modules/terminal/serial/tests.rs)
+串口关闭时，旧文件可能还在写。每次连接持有自己的 `CaptureReport`，每个任务只发布一次最终结果。状态栏已展示的失败不再弹窗。重连时旧任务的失败若还没显示，或重连后才到达，用 Toast 标明此前串口并提示一次，保留新连接的状态。[`reconnect_before_the_first_status_draw`](../src/app/tests/workflows.rs) · [`previous_capture_failure`](../src/modules/terminal/serial/tests.rs) · [`a_delivered_failure`](../src/modules/terminal/serial/tests.rs)
 
 ## 串口与发送
 

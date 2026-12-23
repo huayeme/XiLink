@@ -137,10 +137,7 @@ fn load_error_allows_session_changes_but_preserves_the_original_file() {
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx.clone(), rx, config::open_at(file.clone()));
     assert!(app.persistence.failure().is_some());
-    assert!(matches!(
-        app.inbox.take(),
-        Some(crate::core::events::Notice { is_error: true, .. })
-    ));
+    assert!(app.inbox.take().is_none());
     app.config.apply(Change::Appearance(Appearance::Dark));
     app.on_exit(None);
     assert_eq!(app.config.get().appearance, Appearance::Dark);

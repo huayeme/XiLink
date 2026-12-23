@@ -65,9 +65,6 @@ impl MyApp {
         inbox: Arc<NoticeInbox>,
         (mut config, persistence): (ConfigStore, Persistence),
     ) -> Self {
-        if let Some(error) = persistence.failure() {
-            notices.error(tr!(config.load_warning, error = error));
-        }
         Self {
             terminal: Terminal::new(),
             terminal_layout: Terminal::layout(),
@@ -104,12 +101,7 @@ impl eframe::App for MyApp {
         self.terminal.poll_ports(ctx, &self.notices);
         self.terminal.handle_background_events(&self.notices);
 
-        self.window
-            .set_alert(self.terminal.capture_error(), current_time);
-
-        if let Some(message) = self.persistence.update(wake, &self.config) {
-            self.notices.error(message);
-        }
+        self.persistence.update(wake, &self.config);
         if let Some(notice) = self.inbox.take() {
             self.window
                 .notify(notice.text, notice.is_error, current_time);
@@ -149,17 +141,24 @@ impl eframe::App for MyApp {
                     });
                 });
                 content.region(ui, status, true, |ui| {
-                    let (mut level, hint) = self.terminal.status_bar_hint();
-                    let error = self.persistence.failure();
-                    let text;
-                    let hint = if error.is_some() {
-                        level = controls::Status::Error;
-                        text = tr!(config.unsaved, hint = hint);
-                        &text
+                    let (level, hint, capture_error) = self.terminal.present_status();
+                    let config_error = self.persistence.failure();
+                    let response = if config_error.is_some() {
+                        let text = tr!(config.unsaved, hint = hint);
+                        controls::status(ui, theme, status, &text, controls::Status::Error)
                     } else {
-                        hint
+                        controls::status(ui, theme, status, hint, level)
                     };
-                    controls::status(ui, theme, status, hint, level, error);
+                    if capture_error.is_some() || config_error.is_some() {
+                        response.on_hover_ui(|ui| {
+                            if let Some(reason) = capture_error {
+                                controls::label(ui, tr!(capture.stopped, reason = reason));
+                            }
+                            if let Some(error) = config_error {
+                                controls::label(ui, error);
+                            }
+                        });
+                    }
                 });
                 if self.settings.is_open() {
                     content.dim(ui);

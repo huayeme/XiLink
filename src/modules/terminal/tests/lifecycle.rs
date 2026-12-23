@@ -121,7 +121,7 @@ fn no_device_and_invalid_baud_are_rejected_before_spawning_a_worker() {
 
 #[test]
 fn open_close_and_reopen_never_join_records_from_different_sessions() {
-    let (app, _notices) = crate::core::events::record_notices();
+    let (app, notices) = crate::core::events::record_notices();
     let ctx = egui::Context::default();
     let (events, bg_rx) = serial::event_channel(ctx.clone().into());
     let mut t = Terminal {
@@ -140,6 +140,10 @@ fn open_close_and_reopen_never_join_records_from_different_sessions() {
     events.control(BackgroundEvent::Closed(None));
     t.handle_background_events(&app);
     assert_eq!(t.connection.state(), ConnectionState::Closed);
+    assert!(
+        notices.is_empty(),
+        "normal connection changes are status only"
+    );
     events.control(BackgroundEvent::Opened("COM4".into()));
     events.data(CaptureDirection::Rx, Local::now(), b"second", None);
     t.handle_background_events(&app);
@@ -155,6 +159,10 @@ fn open_close_and_reopen_never_join_records_from_different_sessions() {
     drop(events);
     t.handle_background_events(&app);
     assert_eq!(t.connection.state(), ConnectionState::Closed);
+    let failure = notices.try_recv().unwrap();
+    assert!(failure.is_error);
+    assert_eq!(failure.text, tr!(serial.worker_lost));
+    assert!(notices.is_empty());
 }
 
 #[test]
@@ -254,7 +262,7 @@ fn byte_counters_round_and_promote_decimal_units() {
 }
 
 #[test]
-fn a_capture_error_is_not_replaced_by_a_late_open_notice() {
+fn a_capture_error_at_open_only_appears_in_the_status_bar() {
     let (app, notices) = crate::core::events::record_notices();
     let (events, bg_rx) = serial::event_channel(Wake::default());
     let mut t = Terminal {
@@ -266,10 +274,7 @@ fn a_capture_error_is_not_replaced_by_a_late_open_notice() {
     t.handle_background_events(&app);
     assert!(t.is_open());
     assert!(notices.is_empty());
-    assert_eq!(
-        t.capture_error().map(AsRef::as_ref),
-        Some(tr!(capture.stopped, reason = "directory unavailable").as_str())
-    );
+    assert_eq!(t.present_status().2, Some("directory unavailable"));
 }
 
 #[test]
@@ -331,10 +336,7 @@ fn late_capture_failure_only_belongs_to_the_connection_that_started_it() {
     ));
     current("current");
     terminal.handle_background_events(&app);
-    assert_eq!(
-        terminal.capture_error().map(AsRef::as_ref),
-        Some(tr!(capture.stopped, reason = "current").as_str())
-    );
+    assert_eq!(terminal.present_status().2, Some("current"));
     assert!(matches!(
         terminal.status_bar_hint(),
         (Status::Error, tr!(status.failed))

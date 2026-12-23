@@ -232,7 +232,7 @@ impl Control {
 enum Recording {
     Disabled,
     Pending(CaptureReport),
-    Failed(Arc<str>),
+    Failed { reason: String, reported: bool },
     Saved,
 }
 
@@ -290,26 +290,33 @@ impl SerialWorker {
         })
     }
 
-    // Latch the result once at the frame boundary. The status bar and toast
-    // must see the same snapshot, even if another port opens in this frame.
-    fn poll_capture(&mut self, previous: Option<&Notices>) {
+    fn poll_capture(&mut self) {
         let Recording::Pending(report) = &self.capture else {
             return;
         };
         self.capture = match report.result() {
             None => return,
             Some(Ok(())) => Recording::Saved,
-            Some(Err(reason)) => {
-                if let Some(notices) = previous {
-                    notices.error(tr!(
-                        capture.previous_failed,
-                        port = self.port,
-                        reason = reason
-                    ));
-                }
-                Recording::Failed(tr!(capture.stopped, reason = reason).into())
-            }
+            Some(Err(reason)) => Recording::Failed {
+                reason: reason.clone(),
+                reported: false,
+            },
         };
+    }
+
+    fn poll_retired_capture(&mut self, notices: &Notices) {
+        self.poll_capture();
+        // Reconnect can retire a worker between polling and drawing the bar.
+        if let Recording::Failed { reason, reported } = &mut self.capture {
+            if !*reported {
+                notices.error(tr!(
+                    capture.previous_failed,
+                    port = self.port,
+                    reason = reason
+                ));
+                *reported = true;
+            }
+        }
     }
 
     fn request_close(&self) {
@@ -375,11 +382,19 @@ impl Connection {
         }
     }
 
-    pub(super) fn capture_error(&self) -> Option<&Arc<str>> {
+    pub(super) fn capture_error(&self) -> Option<&str> {
         match &self.current.as_ref()?.capture {
-            Recording::Failed(message) => Some(message),
+            Recording::Failed { reason, .. } => Some(reason),
             _ => None,
         }
+    }
+
+    pub(super) fn present_capture_error(&mut self) -> Option<&str> {
+        let Recording::Failed { reason, reported } = &mut self.current.as_mut()?.capture else {
+            return None;
+        };
+        *reported = true;
+        Some(reason)
     }
 
     pub(super) fn capturing(&self) -> bool {
@@ -425,14 +440,14 @@ impl Connection {
         self.finishing.retain_mut(|worker| {
             // Observe completion before checking the result to avoid racing the final write.
             let finished = worker.finished();
-            worker.poll_capture(Some(notices));
+            worker.poll_retired_capture(notices);
             !finished
         });
         let Some(worker) = &mut self.current else {
             return;
         };
         let (mut events, connected) = worker.events.take();
-        worker.poll_capture(None);
+        worker.poll_capture();
         if !connected
             && self.state != ConnectionState::Closed
             && !events
@@ -448,9 +463,7 @@ impl Connection {
             match event {
                 BackgroundEvent::Opened(ref port) => {
                     self.state = ConnectionState::Open;
-                    if !matches!(worker.capture, Recording::Failed(_)) {
-                        notices.info(tr!(serial.opened, port = port));
-                    }
+                    tracing::debug!(target: "serial", "{}", tr!(serial.opened, port = port));
                 }
                 BackgroundEvent::Closed(_) => {
                     if previous == ConnectionState::Opening {

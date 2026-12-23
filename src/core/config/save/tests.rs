@@ -12,16 +12,15 @@ fn edits_debounce_and_preserve_new_changes_during_a_failed_write() {
     saver.start(Wake::default(), || Err("busy".into())).unwrap();
     saver.mark_dirty(latest);
     let result = saver.in_flight.take().unwrap().recv().unwrap();
-    assert_eq!(saver.completed(result).as_deref(), Some("busy"));
+    saver.completed(result);
+    assert_eq!(saver.failure(), Some("busy"));
     assert_eq!(saver.next_attempt(), Some(latest + SAVE_DEBOUNCE));
-    assert!(saver.completed(Err("locked".into())).is_none());
+    saver.completed(Err("locked".into()));
     assert_eq!(saver.failure(), Some("locked"));
     saver.completed(Ok(()));
     assert!(saver.failure().is_none());
-    assert_eq!(
-        saver.completed(Err("again".into())).as_deref(),
-        Some("again")
-    );
+    saver.completed(Err("again".into()));
+    assert_eq!(saver.failure(), Some("again"));
 }
 
 #[test]
@@ -95,10 +94,12 @@ fn shutdown_saves_the_last_edit_even_when_the_view_already_observed_it() {
 
     store.apply(Change::Timestamp(true));
     assert!(view.take_changed());
-    assert!(persistence.update(&wake, &store).is_none());
+    persistence.update(&wake, &store);
+    assert!(persistence.failure().is_none());
     let first = persistence.saver.changed_at.unwrap();
     persistence.saver.changed_at = Some(first - SAVE_DEBOUNCE);
-    assert!(persistence.update(&wake, &store).is_none());
+    persistence.update(&wake, &store);
+    assert!(persistence.failure().is_none());
     assert!(persistence.saver.in_flight.is_some());
 
     store.apply(Change::AppendCrlf(true));
@@ -114,10 +115,8 @@ fn shutdown_saves_the_last_edit_even_when_the_view_already_observed_it() {
 fn event_only_save_failure_waits_for_a_new_edit_or_exit() {
     let mut saver = ConfigSaver::default();
     let now = Instant::now();
-    assert_eq!(
-        saver.completed(Err("locked".into())).as_deref(),
-        Some("locked")
-    );
+    saver.completed(Err("locked".into()));
+    assert_eq!(saver.failure(), Some("locked"));
     assert!(saver.next_attempt().is_none());
     saver.mark_dirty(now);
     assert_eq!(saver.next_attempt(), Some(now + SAVE_DEBOUNCE));

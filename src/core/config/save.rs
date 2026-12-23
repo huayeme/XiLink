@@ -19,7 +19,11 @@ impl Persistence {
     pub(super) fn new(changes: Subscription, file: Result<ConfigFile, String>) -> Self {
         let (file, load_error) = match file {
             Ok(file) => (Some(Arc::new(file)), None),
-            Err(error) => (None, Some(error)),
+            Err(error) => {
+                let warning = tr!(config.load_warning, error = error);
+                tracing::warn!(target: "config", "{warning}");
+                (None, Some(warning))
+            }
         };
         Self {
             changes,
@@ -39,9 +43,11 @@ impl Persistence {
         }
     }
 
-    pub(crate) fn update(&mut self, wake: &Wake, config: &ConfigStore) -> Option<String> {
+    pub(crate) fn update(&mut self, wake: &Wake, config: &ConfigStore) {
         self.observe();
-        self.saver.update(wake, self.file.as_ref()?, config.get())
+        if let Some(file) = &self.file {
+            self.saver.update(wake, file, config.get());
+        }
     }
 
     pub(crate) fn finish(&mut self, config: &ConfigStore) -> Result<(), ExitSaveError> {
@@ -87,28 +93,24 @@ impl ConfigSaver {
         self.changed_at = Some(now);
     }
 
-    fn update(
-        &mut self,
-        wake: &Wake,
-        file: &Arc<ConfigFile>,
-        current: &AppConfig,
-    ) -> Option<String> {
+    fn update(&mut self, wake: &Wake, file: &Arc<ConfigFile>, current: &AppConfig) {
         let now = Instant::now();
-        let notice = self.poll().and_then(|result| self.completed(result));
+        if let Some(result) = self.poll() {
+            self.completed(result);
+        }
         let Some(deadline) = self.next_attempt() else {
-            return notice;
+            return;
         };
 
         if now < deadline {
             wake.after(deadline.saturating_duration_since(now));
-            return notice;
+            return;
         }
 
         if let Err(message) = self.start(wake.clone(), write_snapshot(file, current)) {
             self.changed_at = None;
-            return self.completed(Err(message));
+            self.completed(Err(message));
         }
-        notice
     }
 
     fn next_attempt(&self) -> Option<Instant> {
@@ -138,17 +140,11 @@ impl ConfigSaver {
         Some(result)
     }
 
-    fn completed(&mut self, result: SaveResult) -> Option<String> {
-        match result {
-            Ok(()) => {
-                self.failure = None;
-                None
-            }
-            Err(message) => {
-                let already_reported = self.failure.replace(message.clone()).is_some();
-                (!already_reported).then_some(message)
-            }
+    fn completed(&mut self, result: SaveResult) {
+        if let Err(message) = &result {
+            tracing::warn!(target: "config", "{message}");
         }
+        self.failure = result.err();
     }
 
     fn finish(

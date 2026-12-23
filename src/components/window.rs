@@ -48,10 +48,6 @@ impl Default for Window {
 }
 
 impl Window {
-    pub fn set_alert(&mut self, message: Option<&std::sync::Arc<str>>, now: f64) {
-        self.toast.set_alert(message, now);
-    }
-
     pub fn notify(&mut self, text: String, is_error: bool, current_time: f64) {
         self.toast.replace(text, is_error, current_time);
     }

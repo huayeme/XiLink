@@ -721,7 +721,7 @@ fn a_failure_seen_between_poll_and_reconnect_is_not_reported_twice() {
     let failure = terminal.connection.mock_recording();
     terminal.handle_background_events(&app);
     failure("finalization failed");
-    let visible = terminal.capture_error().is_some();
+    let visible = terminal.present_status().2.is_some();
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
     terminal.on_exit(&app);
     let notifications = notices
@@ -737,7 +737,7 @@ fn a_delivered_failure_is_not_replayed_when_the_worker_retires() {
     let mut terminal = Terminal::default();
     terminal.mock_capture_failure("write failed");
     terminal.handle_background_events(&app);
-    assert!(terminal.capture_error().is_some());
+    assert_eq!(terminal.present_status().2, Some("write failed"));
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
     terminal.on_exit(&app);
     assert!(terminal.capture_error().is_none());

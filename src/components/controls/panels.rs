@@ -41,7 +41,7 @@ pub enum Status {
     Error,
 }
 
-pub fn status(ui: &Ui, t: &ThemeConfig, r: Rect, hint: &str, state: Status, tooltip: Option<&str>) {
+pub fn status(ui: &Ui, t: &ThemeConfig, r: Rect, hint: &str, state: Status) -> egui::Response {
     let cy = r.center().y;
     let painter = ui.painter();
     card(ui, t, r);
@@ -64,10 +64,8 @@ pub fn status(ui: &Ui, t: &ThemeConfig, r: Rect, hint: &str, state: Status, tool
     );
     let response = ui.interact(r, ui.scope_id().with("status"), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), hint));
-    if let Some(error) = tooltip {
-        response.on_hover_text(error);
-    }
     paint_centered_text(painter, pos2(status_x, cy), Align::Min, status, color);
+    response
 }
 
 pub fn split_status_bar(rect: Rect, t: &ThemeConfig) -> (Rect, Rect) {

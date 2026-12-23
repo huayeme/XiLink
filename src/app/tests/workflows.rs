@@ -35,6 +35,14 @@ impl Session {
         });
     }
 
+    fn hover_status(&mut self, label: &str) {
+        let rect = self.screen.bounds(label);
+        self.render(vec![egui::Event::PointerMoved(egui::pos2(
+            ((rect.x0 + rect.x1) / 2.) as f32,
+            ((rect.y0 + rect.y1) / 2.) as f32,
+        ))]);
+    }
+
     fn resize(&mut self, width: f32, height: f32) {
         self.screen.resize(egui::vec2(width, height));
         self.render(vec![]);
@@ -954,12 +962,16 @@ fn a_bad_directory_is_visible_before_and_after_opening_and_does_not_stop_input()
         })
     };
     session.wait_for("capture failure and incoming data", |s| {
-        has_failure(s)
+        s.node(tr!(status.failed)).is_some()
             && s.node("ready").is_some()
             && s.node(&tr!(stats.byte_count, bytes = 6)).is_some()
     });
     session.click(tr!(records.clear));
-    assert!(has_failure(&session.screen));
+    session.wait_for("clear feedback", |s| s.node(tr!(records.cleared)).is_some());
+    assert!(!has_failure(&session.screen));
+    session.hover_status(tr!(status.failed));
+    session.wait_for("failed path in status details", has_failure);
+    session.render(vec![egui::Event::PointerGone]);
     session.click(tr!(port.close));
     session.wait_for("disconnect", |s| s.node(tr!(port.open)).is_some());
     let records = TestDir::new();
@@ -1558,6 +1570,11 @@ fn serial_status_and_action_follow_open_and_close() {
     session.click(tr!(port.open));
     session.wait_for("ready", |screen| screen.node("ready").is_some());
     assert!(session.screen.node(tr!(status.connected)).is_some());
+    session.render(vec![]);
+    assert!(session
+        .screen
+        .node(&tr!(serial.opened, port = "mock"))
+        .is_none());
     for name in [tr!(port.flow_none), tr!(port.dtr), tr!(port.rts)] {
         assert!(session.screen.node(name).unwrap().is_disabled());
     }
@@ -1565,13 +1582,15 @@ fn serial_status_and_action_follow_open_and_close() {
     session.wait_for("closed", |screen| {
         screen.node(tr!(port.open)).is_some() && screen.node(tr!(status.disconnected)).is_some()
     });
+    session.render(vec![]);
+    assert!(session.screen.node(tr!(serial.closed)).is_none());
     for name in [tr!(port.flow_none), tr!(port.dtr), tr!(port.rts)] {
         assert!(!session.screen.node(name).unwrap().is_disabled());
     }
 }
 
 #[test]
-fn connection_error_expires_on_successful_reconnect() {
+fn capture_failure_stays_in_the_status_bar_until_reconnect() {
     let root = TestDir::new();
     let bad = root.0.join("blocked");
     let good = TestDir::new();
@@ -1593,10 +1612,20 @@ fn connection_error_expires_on_successful_reconnect() {
         })
     };
     session.wait_for("failure with incoming data", |screen| {
-        has_error(screen) && screen.node(&tr!(stats.byte_count, bytes = 6)).is_some()
+        screen.node(tr!(status.failed)).is_some()
+            && screen.node(&tr!(stats.byte_count, bytes = 6)).is_some()
     });
+    session.render(vec![]);
+    assert!(
+        !has_error(&session.screen),
+        "capture failure was also toasted"
+    );
+    session.hover_status(tr!(status.failed));
+    session.wait_for("capture failure details", has_error);
+    session.render(vec![egui::Event::PointerGone]);
     session.click(tr!(port.close));
     session.wait_for("closed", |screen| screen.node(tr!(port.open)).is_some());
+    assert!(session.screen.node(tr!(status.previous_failed)).is_some());
     session.open_capture_page();
     session.edit(bad.to_str().unwrap(), good.0.to_str().unwrap());
     session.click(&close_settings());
@@ -1833,14 +1862,37 @@ fn alternating_edits_survive_an_unrelated_notification_backlog_and_restart() {
 }
 
 #[test]
-fn simultaneous_capture_and_config_errors_are_both_visible() {
+fn reconnect_before_the_first_status_draw_reports_the_old_failure_once() {
     let root = TestDir::new();
     let mut session = Session::start(&root);
+    session.app.terminal.mock_capture_failure("late write");
+    session.click(tr!(port.open));
+    session.wait_for("reconnected", |s| s.node("ready").is_some());
+    session.render(vec![]);
+    let previous = tr!(
+        capture.previous_failed,
+        port = "mock",
+        reason = "late write"
+    );
+    assert!(session.screen.node(&previous).is_some());
+    assert!(session.screen.node(tr!(status.connected)).is_some());
+}
+
+#[test]
+fn simultaneous_capture_and_config_errors_are_only_in_the_status_bar() {
+    let root = TestDir::new();
+    let mut session = Session::start(&root);
+    let path = root.0.join("xilink.json");
+    fs::write(&path, b"{broken").unwrap();
+    session.click(tr!(settings.append_crlf));
+    let unsaved = |hint: &str| tr!(config.unsaved, hint = hint);
+    session.wait_for("config failure", |s| {
+        s.node(&unsaved(tr!(status.disconnected))).is_some()
+    });
     session
         .app
         .terminal
         .mock_capture_failure("capture write failed");
-    session.app.notices.error("config write failed");
     session.render(vec![]);
     session.render(vec![]);
     let visible = |screen: &TestUi, text: &str| {
@@ -1848,10 +1900,27 @@ fn simultaneous_capture_and_config_errors_are_both_visible() {
             .nodes()
             .any(|node| node.value().is_some_and(|value| value.contains(text)))
     };
-    assert!(visible(&session.screen, "config write failed"));
-    assert!(visible(&session.screen, "capture write failed"));
+    let both = unsaved(tr!(status.previous_failed));
+    assert!(session.screen.node(&both).is_some());
+    assert!(!visible(&session.screen, tr!(config.conflict)));
+    assert!(!visible(&session.screen, "capture write failed"));
+    session.hover_status(&both);
+    session.wait_for("both failure details", |s| {
+        visible(s, tr!(config.conflict)) && visible(s, "capture write failed")
+    });
+    session.render(vec![egui::Event::PointerGone]);
     session.click(tr!(port.open));
     session.wait_for("reconnected", |screen| screen.node("ready").is_some());
+    session.hover_status(&unsaved(tr!(status.connected)));
+    session.wait_for("remaining config error", |s| {
+        visible(s, tr!(config.conflict))
+    });
     assert!(!visible(&session.screen, "capture write failed"));
-    assert!(visible(&session.screen, "config write failed"));
+    session.render(vec![egui::Event::PointerGone]);
+    fs::remove_file(path).unwrap();
+    session.click(tr!(settings.timestamp));
+    session.wait_for("config recovered", |s| {
+        s.node(tr!(status.connected)).is_some()
+    });
+    assert!(!visible(&session.screen, tr!(config.conflict)));
 }
