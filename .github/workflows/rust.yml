@@ -76,6 +76,7 @@ jobs:
           file "$exe" | grep -E 'PE32\+.*x86-64'
           mkdir dist
           cp "$exe" LICENSE HarmonyOS-Sans-LICENSE.txt THIRD_PARTY_NOTICES.md dist/
+          cp RELEASE_NOTES.md dist/
           {
             printf '%s\n\n' 'MingCute Core Regular icons: https://github.com/mingcute-design/mingcute-icons'
             cat src/components/assets/mingcute/LICENSE
@@ -103,6 +104,7 @@ jobs:
       - name: Package and verify release
         run: |
           cd dist
+          test -s RELEASE_NOTES.md
           files=(XiLink.exe LICENSE HarmonyOS-Sans-LICENSE.txt MingCute-LICENSE.txt THIRD_PARTY_NOTICES.md)
           for f in "${files[@]}"; do test -s "$f"; done
           zip -X "../$ARCHIVE" "${files[@]}"
@@ -115,4 +117,4 @@ jobs:
           gh release create "$RELEASE_TAG" "$ARCHIVE" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "XiLink V$VERSION" \
-            --notes "Windows x64. Extract \`$ARCHIVE\` and run \`XiLink.exe\`. No installation required."
+            --notes-file dist/RELEASE_NOTES.md

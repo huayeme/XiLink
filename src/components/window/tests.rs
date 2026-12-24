@@ -37,6 +37,7 @@ fn frame(
             icon: Icon::Wave,
             action: Icon::Settings,
             action_label: "Settings",
+            badge: false,
             active: false,
         };
         window.show(ui, &ThemeConfig::default(), true, title, |_, _| {});
@@ -205,6 +206,7 @@ fn only_enabled_drag_changes_opacity_in_both_themes() {
                         icon: Icon::Wave,
                         action: Icon::Settings,
                         action_label: "Settings",
+                        badge: false,
                         active: false,
                     };
                     window.show(ui, &theme, enabled, title, |ui, content| {

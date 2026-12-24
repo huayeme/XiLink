@@ -24,17 +24,7 @@ pub fn form_group(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = INLINE_GAP;
-                let text = egui::RichText::new(title)
-                    .font(group_font(theme))
-                    .color(theme.text_color);
-                let response = controls::icon_label(
-                    ui,
-                    icon,
-                    17.,
-                    theme.icon_color,
-                    text,
-                    egui::TextWrapMode::Truncate,
-                );
+                let response = form_heading(ui, theme, icon, title);
                 if let Some(hint) = hint {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(controls::secondary(theme, hint)).truncate());
@@ -45,6 +35,25 @@ pub fn form_group(
         );
         contents(ui, heading.inner);
     });
+}
+
+pub fn form_heading(
+    ui: &mut egui::Ui,
+    theme: &ThemeConfig,
+    icon: Icon,
+    title: &str,
+) -> egui::Response {
+    let text = egui::RichText::new(title)
+        .font(group_font(theme))
+        .color(theme.text_color);
+    controls::icon_label(
+        ui,
+        icon,
+        17.,
+        theme.icon_color,
+        text,
+        egui::TextWrapMode::Truncate,
+    )
 }
 
 pub fn form_divider(ui: &mut egui::Ui, theme: &ThemeConfig) {

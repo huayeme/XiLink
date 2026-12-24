@@ -9,6 +9,11 @@ use eframe::egui;
 use xilink_ui::Window;
 
 fn main() -> Result<(), eframe::Error> {
+    let instance = match core::update::Instance::enter() {
+        Ok(guard) => Some(guard),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(_) => None,
+    };
     let (notices, inbox) = core::events::NoticeInbox::new();
 
     let runtime_log = core::logger::init(notices.clone());
@@ -19,7 +24,12 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(|cc| {
             Window::setup(cc, Some(include_bytes!("static/HarmonyOS.ttf")));
-            Ok(Box::new(app::MyApp::new(notices, inbox, runtime_log)))
+            Ok(Box::new(app::MyApp::new(
+                notices,
+                inbox,
+                runtime_log,
+                instance,
+            )))
         }),
     )
 }

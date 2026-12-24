@@ -132,6 +132,7 @@ pub struct TitleBar<'a> {
     pub icon: Icon,
     pub action: Icon,
     pub action_label: &'a str,
+    pub badge: bool,
     pub active: bool,
 }
 
@@ -296,6 +297,12 @@ impl TitleBar<'_> {
         };
         self.action
             .paint(&tools_painter, center, controls::TOOL_ICON_SIZE, color);
+        if self.badge {
+            let offset = controls::TOOL_ICON_SIZE / 2.;
+            let dot = center + egui::vec2(offset, -offset);
+            tools_painter.circle_filled(dot, 5., theme.surface_color);
+            tools_painter.circle_filled(dot, 3.6, theme.danger_color);
+        }
         response.on_hover_text(if self.active {
             tr!(window.close_panel, title = self.action_label)
         } else {

@@ -94,6 +94,10 @@ impl Default for Terminal {
 }
 
 impl Terminal {
+    pub(crate) fn ready_for_restart(&self) -> bool {
+        self.connection.idle()
+    }
+
     pub fn layout() -> ThreePanelLayout {
         ThreePanelLayout::new(xilink_ui::PanelConfig {
             sidebar_ratio: 0.25,

@@ -1,6 +1,7 @@
 use crate::core::config::{self, ConfigStore, ExitSaveError, Persistence, Subscription};
 use crate::core::events::{NoticeInbox, Notices, Wake};
 use crate::core::logger::RuntimeLog;
+use crate::core::update::{Instance, RestartGuard, Updates};
 use crate::modules::{settings::SettingsModule, terminal::Terminal};
 use eframe::egui;
 use std::sync::Arc;
@@ -33,8 +34,14 @@ pub struct MyApp {
 }
 
 impl MyApp {
-    pub fn new(notices: Notices, inbox: Arc<NoticeInbox>, runtime_log: RuntimeLog) -> Self {
+    pub fn new(
+        notices: Notices,
+        inbox: Arc<NoticeInbox>,
+        runtime_log: RuntimeLog,
+        instance: Option<Instance>,
+    ) -> Self {
         let mut app = Self::from_config(notices, inbox, config::open());
+        app.settings = SettingsModule::with_updates(Updates::new(instance));
         app.attach_runtime_log(runtime_log);
         app
     }
@@ -102,6 +109,16 @@ impl eframe::App for MyApp {
         self.terminal.handle_background_events(&self.notices);
 
         self.persistence.update(wake, &self.config);
+        if self.settings.poll_updates(
+            wake,
+            RestartGuard {
+                serial_busy: !self.terminal.ready_for_restart(),
+                unsaved: !self.persistence.ready_for_restart(),
+            },
+        ) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if let Some(notice) = self.inbox.take() {
             self.window
                 .notify(notice.text, notice.is_error, current_time);
@@ -111,6 +128,9 @@ impl eframe::App for MyApp {
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.settings.restarting() {
+            return;
+        }
         let logging = self.config.get().runtime_log_enabled;
         let theme = &ThemeConfig::for_appearance(self.config.get().appearance);
         let title = TitleBar {
@@ -118,6 +138,7 @@ impl eframe::App for MyApp {
             icon: Icon::Original(include_str!("static/icons/XiLink.svg")),
             action: Icon::Settings,
             action_label: tr!(settings.title),
+            badge: self.settings.update_available(),
             active: self.settings.is_open(),
         };
         self.window.show(
@@ -176,6 +197,7 @@ impl eframe::App for MyApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.terminal.on_exit(&self.notices);
+        self.settings.shutdown();
         self.settings
             .finish_edits(None, &mut self.config, &self.notices);
         match self.persistence.finish(&self.config) {

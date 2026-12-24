@@ -1,4 +1,6 @@
+mod about;
 mod appearance;
+pub use about::{action_row, bullet, product_identity, settings_card, version_row};
 mod buttons;
 mod data;
 mod fields;
@@ -11,7 +13,7 @@ mod selectors;
 
 pub use crate::theme::{
     field_height, COMPACT_GAP, COMPACT_ROW_HEIGHT, COMPACT_SELECT_WIDTH, CONTROL_WIDTH, INLINE_GAP,
-    ROW_GAP,
+    ROW_GAP, SECTION_GAP,
 };
 pub use appearance::appearance_picker;
 pub use buttons::{switch, Button, ButtonResponse, ButtonVariant, IconButton, TOOL_SIZE};
@@ -21,8 +23,8 @@ pub use fields::{
     TextField,
 };
 pub use forms::{
-    divider, form_divider, form_group, form_row, positive_number_row, switch_row, CompactForm,
-    NumberEdit,
+    divider, form_divider, form_group, form_heading, form_row, positive_number_row, switch_row,
+    CompactForm, NumberEdit,
 };
 pub use input::{prepare_input, Composition};
 pub use labels::{

@@ -6,6 +6,16 @@ XiLink 是一款用于 Windows x64 的便携式串口调试工具，支持 UTF-8
 
 从 [GitHub Releases](https://github.com/huayeme/XiLink/releases/latest) 下载文件名以 `Windows-x86_64.zip` 结尾的压缩包，解压到可写目录，运行 `XiLink.exe`。无需安装。
 
+### 软件更新
+
+启动时，XiLink 在后台向 [GitHub Releases](https://github.com/huayeme/XiLink/releases/latest) 查询最新正式版。获取失败后，每隔 3 秒重试一次，最多重试 3 次。发现新版时，设置图标显示红点，不弹窗，也不自动下载。
+
+1. 打开「设置 → 关于」，查看当前版本、新版版本号和更新内容。点击「检查更新」可以立即再查一次。
+2. 点击「下载更新」。下载完成后，可以继续使用或退出，下次用同一 Windows 账户打开仍能使用已校验的更新包。
+3. 关闭串口和同一份程序的其他窗口，等待收发和保存结束。需要保留的草稿和界面记录请先自行复制。点击「重启并更新」后，XiLink 直接重启，不再二次确认。
+
+更新时仅替换程序文件，保留配置、运行日志和收发数据。下载和重启前均核对 [发布附件的 SHA-256](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)，校验失败可重新下载。替换或启动新进程失败时尝试恢复旧程序。新版启动后清除对应的红点。
+
 ## 基本用法
 
 1. 连接设备，在「串口设置」中手动选择 COM 端口。若未列出设备，点击「刷新串口」。
@@ -61,6 +71,7 @@ HEX 每两位表示一个字节。`4154` 和 `41 54` 都可以发送。空格、
 | --- | --- |
 | `xilink.json` | 外观、运行日志开关、收发偏好和自动保存设置 |
 | `xilink.json.lock` | 多个实例写入配置时使用的锁文件 |
+| `.xilink-update/` | 更新信息、已下载的压缩包和替换期间的旧程序备份 |
 | `logs/` | 程序运行日志 |
 | `data/` | 默认收发记录目录，可在设置中更改 |
 
@@ -82,6 +93,8 @@ cargo build --locked --release --bin XiLink
 ```
 
 可执行文件位于 `$env:CARGO_TARGET_DIR\release\XiLink.exe`。界面文案来自 [i18n/zh-CN.json](i18n/zh-CN.json)，与字体、图标一同编入程序。
+
+发布前审核 [更新日志](RELEASE_NOTES.md)。发布工作流会将对应标签下的日志用作 GitHub Release 正文，供「关于」页展示。
 
 ## 回归测试
 

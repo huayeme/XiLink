@@ -1,6 +1,6 @@
 [package]
 name = "xilink"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 authors = ["XiLink"]
 description = "Portable serial terminal for Windows"
@@ -33,11 +33,16 @@ memchr = "2.8.4"
 chrono = "0.4.46"
 tracing-appender = "0.2.5"
 serialport = "4.10.1"
+semver = "1.0.28"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5.0"
 windows-sys = { version = "0.61.2", features = [
-    "Win32_Devices_Communication", "Win32_Foundation", "Win32_Security",
+    "Win32_Devices_Communication", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading",
 ] }
 winit = { version = "0.30.13", default-features = false }

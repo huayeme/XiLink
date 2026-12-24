@@ -380,6 +380,48 @@ fn hardware_flow_owns_rts_without_changing_the_manual_choice() {
 }
 
 #[test]
+fn about_keeps_the_badge_and_aligns_update_actions_in_both_themes() {
+    let root = TestDir::new();
+    let mut s = Session::start(&root);
+    s.screen.use_app_font();
+    s.resize(1312., 832.);
+    s.app.settings = SettingsModule::with_updates(Updates::sample(
+        false,
+        vec!["one".into(), "two".into(), "three".into()],
+    ));
+    s.render(vec![]);
+    assert!(s.screen.node(tr!(update.title)).is_none());
+    assert!(s.app.settings.update_available());
+    s.click(tr!(settings.title));
+    s.click(tr!(settings.about));
+    for theme in [Appearance::Light, Appearance::Dark] {
+        s.app.config.apply(Change::Appearance(theme));
+        s.render(vec![]);
+        assert!(s.screen.node(tr!(update.available)).is_some());
+        assert!(s.screen.node("0.0.2").is_some());
+        let check = s.screen.bounds(tr!(update.check));
+        let action = s.screen.bounds(tr!(update.download));
+        assert_eq!(check.width(), 116.);
+        assert_eq!(check.height(), 32.);
+        assert_eq!(check.x0, action.x0);
+        assert_eq!(check.x1, action.x1);
+        assert_eq!(check.height(), action.height());
+        assert!(action.y1 <= 638.);
+        assert_eq!(s.screen.bounds("two").y0 - s.screen.bounds("one").y1, 8.);
+        assert!(s.app.settings.update_available());
+    }
+    s.click(&close_settings());
+    assert!(s.app.settings.update_available());
+    s.app.settings = SettingsModule::with_updates(Updates::sample(true, vec!["change".into()]));
+    s.render(vec![]);
+    s.click(tr!(settings.title));
+    s.click(tr!(settings.about));
+    assert!(s.screen.node(tr!(update.ready)).is_some());
+    assert!(s.screen.node(tr!(update.restart)).unwrap().is_disabled());
+    assert!(s.app.settings.update_available());
+}
+
+#[test]
 fn spacing_between_controls_in_settings() {
     let root = TestDir::new();
     let mut s = Session::start(&root);

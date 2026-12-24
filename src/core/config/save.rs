@@ -16,6 +16,12 @@ pub(crate) struct Persistence {
 }
 
 impl Persistence {
+    pub(crate) fn ready_for_restart(&self) -> bool {
+        self.failure().is_none()
+            && self.saver.changed_at.is_none()
+            && self.saver.in_flight.is_none()
+    }
+
     pub(super) fn new(changes: Subscription, file: Result<ConfigFile, String>) -> Self {
         let (file, load_error) = match file {
             Ok(file) => (Some(Arc::new(file)), None),

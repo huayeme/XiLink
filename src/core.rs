@@ -6,6 +6,7 @@ pub mod events;
 pub mod logger;
 #[cfg(windows)]
 pub(crate) mod signal;
+pub(crate) mod update;
 
 #[cfg(test)]
 mod test_dir;

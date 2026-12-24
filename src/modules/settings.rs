@@ -2,6 +2,7 @@ use super::format_choice;
 use crate::core::config::{CapturePreferences, DEFAULT_CAPTURE_DIRECTORY};
 use crate::core::config::{Change, ConfigStore, SerialPreferences};
 use crate::core::events::{Notices, Wake};
+use crate::core::update::{Phase, RestartGuard, Updates};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use xilink_i18n::tr;
@@ -10,6 +11,7 @@ use xilink_ui::controls::{
 };
 use xilink_ui::{controls, Icon, ThemeConfig};
 
+mod about;
 mod directory;
 mod picker;
 use directory::{DirectoryEdit, Purpose};
@@ -22,16 +24,18 @@ enum Category {
     General,
     Serial,
     Capture,
+    About,
 }
 
 impl controls::NavigationPage for Category {
-    const ALL: &'static [Self] = &[Self::General, Self::Serial, Self::Capture];
+    const ALL: &'static [Self] = &[Self::General, Self::Serial, Self::Capture, Self::About];
 
     fn label(self) -> &'static str {
         match self {
             Self::General => tr!(settings.general),
             Self::Serial => tr!(settings.serial),
             Self::Capture => tr!(settings.capture),
+            Self::About => tr!(settings.about),
         }
     }
 
@@ -40,6 +44,7 @@ impl controls::NavigationPage for Category {
             Self::General => Icon::Settings,
             Self::Serial => Icon::Sliders,
             Self::Capture => Icon::Copy,
+            Self::About => Icon::Info,
         }
     }
 }
@@ -54,6 +59,7 @@ enum Visibility {
 
 #[derive(Default)]
 pub struct SettingsModule {
+    updates: Updates,
     owner: Option<isize>,
     default_capture_path: Option<PathBuf>,
     edits: CaptureEdits,
@@ -81,6 +87,29 @@ impl CaptureEdits {
 }
 
 impl SettingsModule {
+    pub(crate) fn with_updates(updates: Updates) -> Self {
+        Self {
+            updates,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn poll_updates(&mut self, wake: &Wake, guard: RestartGuard) -> bool {
+        self.updates.poll(wake, guard)
+    }
+
+    pub(crate) fn update_available(&self) -> bool {
+        self.updates.release().is_some()
+    }
+
+    pub(crate) fn restarting(&self) -> bool {
+        self.updates.phase() == Phase::Restarting
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.updates.shutdown();
+    }
+
     pub fn set_window(&mut self, frame: &eframe::Frame) {
         self.owner = picker::owner(frame);
     }
@@ -177,6 +206,7 @@ impl SettingsModule {
             &mut selected,
             |ui, category| match category {
                 Category::General => Self::general_settings(ui, theme, config, tx),
+                Category::About => about::show(ui, theme, &mut self.updates),
                 Category::Serial => {
                     super::serial_controls(config, |prefs, _| serial_settings(ui, theme, prefs))
                 }

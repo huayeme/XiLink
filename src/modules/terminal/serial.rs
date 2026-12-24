@@ -351,6 +351,15 @@ pub(super) struct Connection {
 }
 
 impl Connection {
+    pub(super) fn idle(&self) -> bool {
+        self.state == ConnectionState::Closed
+            && self
+                .current
+                .iter()
+                .chain(&self.finishing)
+                .all(SerialWorker::finished)
+    }
+
     pub(super) fn state(&self) -> ConnectionState {
         self.state
     }

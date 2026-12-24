@@ -6,6 +6,7 @@
 /XiLink.json.lock
 /.xilink-*.pending
 /.XiLink-*.pending
+/.xilink-update/
 /logs/
 /data/
 .env

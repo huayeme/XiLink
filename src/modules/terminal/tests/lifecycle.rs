@@ -12,6 +12,20 @@ impl Terminal {
 }
 
 #[test]
+fn restart_requires_a_closed_serial_connection() {
+    let mut t = Terminal::default();
+    assert!(t.ready_for_restart());
+    for state in [
+        ConnectionState::Opening,
+        ConnectionState::Open,
+        ConnectionState::Closing,
+    ] {
+        t.connection.mock_state(state);
+        assert!(!t.ready_for_restart());
+    }
+}
+
+#[test]
 fn startup_uses_standard_port_defaults() {
     let terminal = Terminal::new();
     assert!(terminal.initial_port_scan);
