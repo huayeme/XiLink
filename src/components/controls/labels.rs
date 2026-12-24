@@ -1,4 +1,4 @@
-use crate::theme::{body_font, heading_font, muted, secondary_font};
+use crate::theme::{body_font, heading_font, muted, secondary_font, COMPACT_GAP};
 use crate::{Icon, ThemeConfig};
 use egui::emath::GuiRounding as _;
 use egui::{pos2, vec2, Align, Color32, FontId, Painter, Response, RichText, Sense, TextStyle, Ui};
@@ -68,6 +68,14 @@ pub fn notice(t: &ThemeConfig, text: impl Into<String>) -> RichText {
     secondary(t, text).color(t.accent_color)
 }
 
+fn icon_gap(ui: &Ui, glyph: Icon) -> f32 {
+    // Inline warnings and error toasts share the same icon-to-text spacing.
+    match glyph {
+        Icon::Warning => COMPACT_GAP,
+        _ => ui.spacing().item_spacing.x,
+    }
+}
+
 pub fn compact_heading(
     ui: &mut Ui,
     t: &ThemeConfig,
@@ -76,7 +84,7 @@ pub fn compact_heading(
     full: &str,
     short: &str,
 ) {
-    let available = width - 19. - ui.spacing().item_spacing.x;
+    let available = width - 19. - icon_gap(ui, glyph);
     for label in [full, short] {
         let size = ui
             .painter()
@@ -97,7 +105,7 @@ pub(crate) fn icon_label(
     text: RichText,
     wrap: egui::TextWrapMode,
 ) -> Response {
-    let text_start = icon_size + ui.spacing().item_spacing.x;
+    let text_start = icon_size + icon_gap(ui, glyph);
     let galley = egui::WidgetText::from(text).into_galley(
         ui,
         Some(wrap),
@@ -130,4 +138,47 @@ pub(crate) fn icon_label(
         icon_color,
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warning_labels_keep_a_compact_gap_without_changing_success_messages() {
+        let ctx = egui::Context::default();
+        let theme = ThemeConfig::default();
+        for (icon, size, gap) in [
+            (Icon::Warning, 13., 6.),
+            (Icon::Warning, 20., 6.),
+            (Icon::Success, 20., 8.),
+        ] {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                theme.apply(ui);
+                icon_label(
+                    ui,
+                    icon,
+                    size,
+                    theme.icon_color,
+                    RichText::new("message"),
+                    egui::TextWrapMode::Wrap,
+                );
+            });
+            output.textures_delta.clear();
+            let mut icon_right = None;
+            let mut text_left = None;
+            for part in output.shapes {
+                match part.shape {
+                    egui::Shape::Mesh(mesh) => icon_right = Some(mesh.calc_bounds().right()),
+                    egui::Shape::Text(text) => text_left = Some(text.pos.x),
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                text_left.unwrap() - icon_right.unwrap(),
+                gap,
+                "{icon:?} {size}"
+            );
+        }
+    }
 }

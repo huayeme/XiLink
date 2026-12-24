@@ -1,5 +1,5 @@
 use super::{field_label, icon_label, secondary};
-use crate::theme::{body_font, COMPACT_GAP, FIELD_PADDING, SCROLL_MARGIN};
+use crate::theme::{body_font, FIELD_PADDING, SCROLL_MARGIN};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Align2, Rect, Response, ScrollArea, Stroke, StrokeKind, Ui};
 use xilink_i18n::tr;
@@ -258,7 +258,6 @@ pub fn validation_hint(ui: &mut Ui, t: &ThemeConfig, rect: Rect, error: &str) {
             .layout(egui::Layout::left_to_right(Align::Center)),
     );
     hint.shrink_clip_rect(rect);
-    hint.spacing_mut().item_spacing.x = COMPACT_GAP;
     icon_label(
         &mut hint,
         Icon::Warning,
