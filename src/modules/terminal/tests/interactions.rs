@@ -302,7 +302,7 @@ fn receive_and_send_format_controls_change_only_their_own_bytes() {
         rx.frame(input, |ui| {
             theme.apply(ui);
             t.records
-                .show(t.connection.state(), ui, &theme, &app, &mut rx_prefs);
+                .show(t.connection.connected(), ui, &theme, &app, &mut rx_prefs);
         });
     };
     let mut send = |t: &mut Terminal, action: Option<&str>| {
@@ -345,7 +345,7 @@ fn copy_preserves_long_lines_and_real_line_breaks() {
         screen.frame(input, |ui| {
             theme.apply(ui);
             t.records.show(
-                t.connection.state(),
+                t.connection.connected(),
                 ui,
                 &theme,
                 &app,
@@ -388,7 +388,7 @@ fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
         screen.frame(input, |ui| {
             theme.apply(ui);
             t.records.show(
-                t.connection.state(),
+                t.connection.connected(),
                 ui,
                 &theme,
                 &app,
@@ -535,7 +535,7 @@ fn auto_scroll_off_keeps_the_view_on_retained_rows_after_eviction() {
         screen.frame(vec![], |ui| {
             theme.apply(ui);
             t.records
-                .show(t.connection.state(), ui, &theme, &app, &mut prefs);
+                .show(t.connection.connected(), ui, &theme, &app, &mut prefs);
         });
         assert_eq!(t.records.omitted(), (0, 0));
     };

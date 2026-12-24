@@ -39,6 +39,8 @@ svg_icons! {
     Minimize => "mingcute/minimize.svg",
     Settings => "mingcute/settings-3.svg",
     Clock => "clock.svg",
+    Cpu => "cpu.svg",
+    Memory => "memory.svg",
     Info => "info.svg",
     Download => "download.svg",
     Edit => "mingcute/edit-2.svg",

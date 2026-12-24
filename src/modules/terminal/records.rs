@@ -1,4 +1,4 @@
-use super::{format_bytes, format_choice, ConnectionState, BYTES_PER_KB, HEADER_TOOLS};
+use super::{format_bytes, format_choice, BYTES_PER_KB, HEADER_TOOLS};
 use crate::core::capture::CaptureDirection;
 use crate::core::config::{DisplayMode, SerialPreferences};
 use crate::core::data_pipeline::RingBuffer;
@@ -9,6 +9,8 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
+
+pub(super) mod traffic;
 
 const HISTORY_PACKETS: usize = 5000;
 
@@ -47,6 +49,21 @@ impl Default for Records {
 impl Records {
     pub(super) fn totals(&self) -> (u64, u64) {
         (self.rx_bytes, self.tx_bytes)
+    }
+
+    pub(super) fn transfer_rows(
+        &self,
+        sample: Option<traffic::Sample>,
+    ) -> [controls::TransferRow; 2] {
+        let (rx, tx) = self.totals();
+        let [rx_rate, tx_rate] = sample.map_or([0; 2], |s| s.rates);
+        let row = |bytes, rate| controls::TransferRow {
+            total: format_bytes(bytes),
+            exact_total: tr!(stats.byte_count, bytes = bytes),
+            rate: tr!(stats.rate, amount = format_bytes(rate)),
+            exact_rate: tr!(stats.rate, amount = tr!(stats.byte_count, bytes = rate)),
+        };
+        [row(rx, rx_rate), row(tx, tx_rate)]
     }
 
     pub(super) fn paused(&self) -> bool {
@@ -178,7 +195,7 @@ impl Records {
 
     pub(super) fn show(
         &mut self,
-        connection: ConnectionState,
+        connected: bool,
         ui: &mut egui::Ui,
         t: &ThemeConfig,
         tx: &Notices,
@@ -270,14 +287,12 @@ impl Records {
             return;
         }
         if self.cached_rx_lines.is_empty() {
-            let (title, sub) = match connection {
-                _ if self.paused() => (tr!(records.paused), tr!(records.paused_hint)),
-                ConnectionState::Closed | ConnectionState::Opening => {
-                    (tr!(records.waiting_connection), tr!(records.connect_hint))
-                }
-                ConnectionState::Open | ConnectionState::Closing => {
-                    (tr!(records.waiting_data), tr!(records.connected_hint))
-                }
+            let (title, sub) = if self.paused() {
+                (tr!(records.paused), tr!(records.paused_hint))
+            } else if connected {
+                (tr!(records.waiting_data), tr!(records.connected_hint))
+            } else {
+                (tr!(records.waiting_connection), tr!(records.connect_hint))
             };
             controls::empty_state(ui, t, area, Icon::Wave, title, sub);
         } else {

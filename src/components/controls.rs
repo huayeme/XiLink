@@ -10,6 +10,7 @@ mod labels;
 mod navigation;
 mod panels;
 mod selectors;
+mod status;
 
 pub use crate::theme::{
     field_height, COMPACT_GAP, COMPACT_ROW_HEIGHT, COMPACT_SELECT_WIDTH, CONTROL_WIDTH, INLINE_GAP,
@@ -27,12 +28,11 @@ pub use forms::{
     CompactForm, NumberEdit,
 };
 pub use input::{prepare_input, Composition};
-pub use labels::{
-    compact_heading, field_label, heading, label, metric_row, notice, secondary, title, Tone,
-};
+pub use labels::{compact_heading, field_label, heading, label, notice, secondary, title};
 pub use navigation::{navigation_dialog, NavigationPage};
-pub use panels::{empty_state, panel, split_status_bar, status, Status};
+pub use panels::{empty_state, panel, split_status_bar};
 pub use selectors::{choice, combo_box, dropdown_value, editable_combo};
+pub use status::{status, transfer_stats, TransferRow};
 
 pub(crate) use crate::theme::{body_font, muted};
 use buttons::switch_in_rect;

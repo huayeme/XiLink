@@ -1,3 +1,4 @@
+use super::records::traffic::{Sample, Traffic};
 use crate::core::capture::{CaptureDirection, CapturePlan, CaptureReport, CaptureSession};
 use crate::core::config::CapturePreferences;
 use crate::core::events::{Notices, Wake};
@@ -67,6 +68,7 @@ pub(super) enum BackgroundEvent {
 
 #[derive(Default)]
 struct EventQueue {
+    traffic: Option<Traffic>,
     events: VecDeque<BackgroundEvent>,
     data_bytes: usize,
     connected: bool,
@@ -76,10 +78,14 @@ struct EventQueue {
 pub(super) struct EventReceiver(Arc<Mutex<EventQueue>>);
 
 impl EventReceiver {
-    pub(super) fn take(&self) -> (VecDeque<BackgroundEvent>, bool) {
+    pub(super) fn take(&self) -> (VecDeque<BackgroundEvent>, bool, Option<Sample>) {
         let mut queue = self.0.lock().unwrap_or_else(|err| err.into_inner());
         queue.data_bytes = 0;
-        (std::mem::take(&mut queue.events), queue.connected)
+        let sample = queue
+            .traffic
+            .as_ref()
+            .map(|traffic| traffic.sample(Instant::now()));
+        (std::mem::take(&mut queue.events), queue.connected, sample)
     }
 }
 
@@ -126,7 +132,12 @@ impl EventSender {
                 | BackgroundEvent::SendDrained
                 | BackgroundEvent::SendFailed(_)
         ));
-        self.update(Duration::ZERO, |queue| queue.events.push_back(event))
+        self.update(Duration::ZERO, |queue| {
+            if matches!(event, BackgroundEvent::Opened(_)) {
+                queue.traffic = Some(Traffic::new(Instant::now()));
+            }
+            queue.events.push_back(event)
+        })
     }
 
     pub(super) fn data(
@@ -137,6 +148,9 @@ impl EventSender {
         transfer: Option<(u64, bool)>,
     ) -> bool {
         self.update(DISPLAY_BATCH_DELAY, |queue| {
+            if let Some(traffic) = &mut queue.traffic {
+                traffic.record(Instant::now(), direction, bytes.len());
+            }
             if queue.events.len() < DISPLAY_QUEUE_PACKETS
                 && bytes.len() <= DISPLAY_QUEUE_BYTES - queue.data_bytes
             {
@@ -346,6 +360,8 @@ pub(super) enum ConnectionState {
 #[derive(Default)]
 pub(super) struct Connection {
     state: ConnectionState,
+    // Taken under the same lock as the batch, valid only until the next poll.
+    sample: Option<Sample>,
     current: Option<SerialWorker>,
     finishing: Vec<SerialWorker>,
 }
@@ -362,6 +378,14 @@ impl Connection {
 
     pub(super) fn state(&self) -> ConnectionState {
         self.state
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        matches!(self.state, ConnectionState::Open | ConnectionState::Closing)
+    }
+
+    pub(super) fn sample(&self) -> Option<Sample> {
+        self.sample
     }
 
     pub(super) fn open<P: SerialIo>(
@@ -391,6 +415,7 @@ impl Connection {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn capture_error(&self) -> Option<&str> {
         match &self.current.as_ref()?.capture {
             Recording::Failed { reason, .. } => Some(reason),
@@ -406,6 +431,7 @@ impl Connection {
         Some(reason)
     }
 
+    #[cfg(test)]
     pub(super) fn capturing(&self) -> bool {
         self.current
             .as_ref()
@@ -455,7 +481,7 @@ impl Connection {
         let Some(worker) = &mut self.current else {
             return;
         };
-        let (mut events, connected) = worker.events.take();
+        let (mut events, connected, sample) = worker.events.take();
         worker.poll_capture();
         if !connected
             && self.state != ConnectionState::Closed
@@ -484,6 +510,7 @@ impl Connection {
             }
             handle(event, previous);
         }
+        self.sample = if self.connected() { sample } else { None };
     }
 
     pub(super) fn shutdown(&mut self) {

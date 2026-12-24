@@ -23,6 +23,12 @@ XiLink 是一款用于 Windows x64 的便携式串口调试工具，支持 UTF-8
 3. 在「数据发送」中输入指令，点击「发送」或按 `Ctrl+Enter`。在「收发记录」中查看设备响应。
 4. 通信结束或需要修改串口参数时，点击「关闭串口」。
 
+### 传输统计
+
+左栏的接收和发送各显示累计量与实时速率。速率每 500 毫秒刷新一次，统计最近 1 秒读取或写入串口驱动的字节数。暂停显示不影响统计。清空记录会重置累计量，断开串口会将速率归零。
+
+底栏左侧显示本次连接时长，右侧每秒刷新当前 XiLink 进程的 [CPU 占用](https://learn.microsoft.com/zh-cn/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)（按全部逻辑处理器折算）和[内存工作集](https://learn.microsoft.com/zh-cn/windows/win32/api/psapi/ns-psapi-process_memory_counters)。自动保存或配置写入失败时，悬停在底栏的错误提示上可查看原因。
+
 ### 流控与控制线
 
 默认无流控，DTR 和 RTS 均关闭。在「串口设置」中选择流控方式并设置控制线，打开串口时生效。

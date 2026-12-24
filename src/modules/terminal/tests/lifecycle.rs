@@ -288,46 +288,41 @@ fn a_capture_error_at_open_only_appears_in_the_status_bar() {
     t.handle_background_events(&app);
     assert!(t.is_open());
     assert!(notices.is_empty());
-    assert_eq!(t.present_status().2, Some("directory unavailable"));
+    assert_eq!(
+        t.present_capture_error(),
+        Some((tr!(status.failed), "directory unavailable"))
+    );
 }
 
 #[test]
-fn status_distinguishes_open_capture_and_capture_failure_after_disconnect() {
-    let mut t = Terminal::default();
-    assert!(matches!(
-        t.status_bar_hint(),
-        (Status::Idle, tr!(status.disconnected))
-    ));
-    t.connection.mock_state(ConnectionState::Opening);
-    assert!(matches!(
-        t.status_bar_hint(),
-        (Status::Pending, tr!(status.opening))
-    ));
-    t.connection.mock_state(ConnectionState::Closing);
-    assert!(matches!(
-        t.status_bar_hint(),
-        (Status::Pending, tr!(status.closing))
-    ));
-    t.connection.mock_state(ConnectionState::Open);
-    assert!(matches!(
-        t.status_bar_hint(),
-        (Status::Active, tr!(status.connected))
-    ));
+fn status_only_reports_capture_problems_and_identifies_the_previous_session() {
     let (app, _notices) = crate::core::events::record_notices();
     let (_events, rx) = serial::event_channel(Wake::default());
-    t.connection = Connection::mock(ConnectionState::Open, rx, None);
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, None),
+        ..Default::default()
+    };
+    for state in [
+        ConnectionState::Closed,
+        ConnectionState::Opening,
+        ConnectionState::Closing,
+        ConnectionState::Open,
+    ] {
+        t.connection.mock_state(state);
+        assert_eq!(t.present_capture_error(), None);
+    }
     let fail = t.connection.mock_recording();
-    assert!(
-        matches!(t.status_bar_hint(),(Status::Active, message) if message == tr!(status.recording))
-    );
+    assert_eq!(t.present_capture_error(), None);
     fail("failure");
     t.handle_background_events(&app);
-    assert!(
-        matches!(t.status_bar_hint(),(Status::Error, message) if message == tr!(status.failed))
+    assert_eq!(
+        t.present_capture_error(),
+        Some((tr!(status.failed), "failure"))
     );
     t.connection.mock_state(ConnectionState::Closed);
-    assert!(
-        matches!(t.status_bar_hint(),(Status::Error, message) if message == tr!(status.previous_failed))
+    assert_eq!(
+        t.present_capture_error(),
+        Some((tr!(status.previous_failed), "failure"))
     );
 }
 
@@ -343,16 +338,12 @@ fn late_capture_failure_only_belongs_to_the_connection_that_started_it() {
     let current = terminal.connection.mock_recording();
     old("previous");
     terminal.handle_background_events(&app);
-    assert!(terminal.capture_error().is_none());
-    assert!(matches!(
-        terminal.status_bar_hint(),
-        (Status::Active, tr!(status.recording))
-    ));
+    assert_eq!(terminal.present_capture_error(), None);
+    assert!(terminal.connection.capturing());
     current("current");
     terminal.handle_background_events(&app);
-    assert_eq!(terminal.present_status().2, Some("current"));
-    assert!(matches!(
-        terminal.status_bar_hint(),
-        (Status::Error, tr!(status.failed))
-    ));
+    assert_eq!(
+        terminal.present_capture_error(),
+        Some((tr!(status.failed), "current"))
+    );
 }

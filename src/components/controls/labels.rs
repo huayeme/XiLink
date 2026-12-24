@@ -64,42 +64,6 @@ pub fn heading(ui: &mut Ui, t: &ThemeConfig, glyph: Icon, label: &str) -> Respon
     )
 }
 
-pub enum Tone {
-    Accent,
-    Positive,
-}
-
-pub fn metric_row(
-    ui: &mut Ui,
-    t: &ThemeConfig,
-    glyph: Icon,
-    tone: Tone,
-    label: &str,
-    value: &str,
-    hint: &str,
-) {
-    let color = match tone {
-        Tone::Accent => t.icon_color,
-        Tone::Positive => t.positive_color,
-    };
-    ui.horizontal_wrapped(|ui| {
-        icon_label(
-            ui,
-            glyph,
-            16.,
-            color,
-            field_label(t, label),
-            egui::TextWrapMode::Extend,
-        );
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let response = ui.label(value);
-            if hint != value {
-                response.on_hover_text(hint);
-            }
-        });
-    });
-}
-
 pub fn notice(t: &ThemeConfig, text: impl Into<String>) -> RichText {
     secondary(t, text).color(t.accent_color)
 }

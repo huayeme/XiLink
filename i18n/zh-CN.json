@@ -4,7 +4,7 @@
   },
   "config": {
     "load_warning": "{error}。本次运行不会覆盖原配置。",
-    "unsaved": "{hint} · 配置未保存",
+    "unsaved": "配置未保存",
     "exit_timeout": "等待配置保存超时，最新设置可能尚未写入磁盘",
     "worker_lost": "配置保存线程提前退出",
     "start_failed": "无法启动配置保存线程: {error}",
@@ -218,13 +218,16 @@
     "odd_hex": "每个 HEX 字节请写满两位，如 01 02"
   },
   "status": {
-    "previous_failed": "串口未打开 · 上次自动保存失败",
-    "disconnected": "串口未打开",
-    "opening": "正在打开串口…",
-    "failed": "串口已打开 · 自动保存失败",
-    "recording": "串口已打开 · 自动保存中",
-    "connected": "串口已打开",
-    "closing": "正在关闭串口…"
+    "previous_failed": "上次自动保存失败",
+    "failed": "自动保存失败",
+    "combined": "{capture} · {config}",
+    "duration": "连接时长",
+    "disconnected": "--:--:--",
+    "cpu": "CPU",
+    "memory": "内存",
+    "cpu_value": "{percent:.1}%",
+    "memory_value": "{mb:.1} MB",
+    "unavailable": "—"
   },
   "port": {
     "baud": "波特率",
@@ -260,6 +263,7 @@
     "title": "传输统计",
     "received": "接收",
     "sent": "发送",
+    "rate": "{amount}/s",
     "kilobytes": "KB",
     "megabytes": "MB",
     "gigabytes": "GB",

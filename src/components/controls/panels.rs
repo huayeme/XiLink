@@ -1,7 +1,6 @@
-use super::{paint_centered_text, secondary};
-use crate::theme::{line, muted, INLINE_GAP, PANEL_GAP, PANEL_PADDING, ROW_GAP};
+use crate::theme::{line, PANEL_PADDING, ROW_GAP};
 use crate::{Icon, ThemeConfig};
-use egui::{pos2, Align, Color32, Rect, Sense, StrokeKind, Ui};
+use egui::{Color32, Rect, Sense, StrokeKind, Ui};
 
 pub fn card(ui: &Ui, t: &ThemeConfig, rect: Rect) {
     ui.painter().rect(
@@ -31,41 +30,6 @@ pub fn modal(id: egui::Id, t: &ThemeConfig) -> egui::Modal {
                     color: t.shadow_color,
                 }),
         )
-}
-
-#[derive(Clone, Copy)]
-pub enum Status {
-    Idle,
-    Pending,
-    Active,
-    Error,
-}
-
-pub fn status(ui: &Ui, t: &ThemeConfig, r: Rect, hint: &str, state: Status) -> egui::Response {
-    let cy = r.center().y;
-    let painter = ui.painter();
-    card(ui, t, r);
-    let color = match state {
-        Status::Error => t.danger_color,
-        Status::Active => t.success_color,
-        Status::Pending => t.warning_color,
-        Status::Idle => t.scrollbar_color,
-    };
-    let dot = r.left() + PANEL_GAP + 4.;
-    painter.circle_filled(pos2(dot, cy), 3.7, color);
-
-    let color = muted(t);
-    let status_x = dot + 4. + INLINE_GAP;
-    let status = egui::WidgetText::from(secondary(t, hint)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (r.right() - PANEL_GAP - status_x).max(0.),
-        egui::TextStyle::Body,
-    );
-    let response = ui.interact(r, ui.scope_id().with("status"), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), hint));
-    paint_centered_text(painter, pos2(status_x, cy), Align::Min, status, color);
-    response
 }
 
 pub fn split_status_bar(rect: Rect, t: &ThemeConfig) -> (Rect, Rect) {

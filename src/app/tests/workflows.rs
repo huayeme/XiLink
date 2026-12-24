@@ -236,6 +236,38 @@ fn cannot_enable_logging_when_the_directory_is_unavailable() {
 }
 
 #[test]
+fn large_counters_and_rates_fit_the_narrowest_sidebar() {
+    let screen = egui::Context::default();
+    Window::setup(
+        &eframe::CreationContext::_new_kittest(screen.clone()),
+        Some(include_bytes!("../../static/HarmonyOS.ttf")),
+    );
+    let theme = ThemeConfig::default();
+    let mut output = screen.run_ui(Default::default(), |ui| {
+        theme.apply(ui);
+        ui.set_width(178.);
+        let row = || controls::TransferRow {
+            total: "999.99 MB".into(),
+            exact_total: "999990000 B".into(),
+            rate: "999.99 MB/s".into(),
+            exact_rate: "999990000 B/s".into(),
+        };
+        controls::transfer_stats(ui, &theme, [row(), row()]);
+    });
+    output.textures_delta.clear();
+    let mut count = 0;
+    for shape in output.shapes {
+        if let egui::Shape::Text(text) = shape.shape {
+            if text.galley.job.text.starts_with("999.") {
+                assert!(!text.galley.elided, "{}", text.galley.job.text);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 4);
+}
+
+#[test]
 fn spacing_between_controls_in_the_terminal() {
     let root = TestDir::new();
     let mut s = Session::start(&root);
@@ -291,7 +323,32 @@ fn spacing_between_controls_in_the_terminal() {
         let bottom = ui.bounds(tr!(layout.resize_draft));
         assert_eq!(split.width(), 12.);
         assert_eq!(bottom.height(), 12.);
-        assert_eq!(ui.bounds(tr!(status.disconnected)).y0 - split.y1, 12.);
+        let duration = ui.bounds(tr!(status.duration));
+        let cpu = ui.bounds(tr!(status.cpu));
+        let memory = ui.bounds(tr!(status.memory));
+        assert_eq!(duration.y0 - split.y1, 12.);
+        assert_eq!(duration.height(), 42.);
+        assert!(duration.x1 < cpu.x0 && cpu.x1 < memory.x0);
+        assert_eq!(duration.y0, cpu.y0);
+        assert_eq!(duration.y0, memory.y0);
+        let rates = ui
+            .nodes()
+            .filter(|n| n.role() == Role::Label && n.value() == Some("0 B/s"))
+            .map(|n| n.bounds().unwrap())
+            .collect::<Vec<_>>();
+        let totals = ui
+            .nodes()
+            .filter(|n| n.role() == Role::Label && n.value() == Some("0 B"))
+            .map(|n| n.bounds().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!((totals.len(), rates.len()), (2, 2));
+        for total in &totals {
+            let rate = rates
+                .iter()
+                .find(|r| r.y0 == total.y0)
+                .expect("rate on the same row as total");
+            assert!(total.x1 + 8. <= rate.x0 && rate.x1 <= split.x0);
+        }
         let send = s.send_button().bounds().unwrap();
         assert_eq!(send.x0, tools[0].x0);
         assert_eq!(send.x1, tools[2].x1);
@@ -1611,7 +1668,8 @@ fn serial_status_and_action_follow_open_and_close() {
     assert!(session.screen.node(tr!(status.disconnected)).is_some());
     session.click(tr!(port.open));
     session.wait_for("ready", |screen| screen.node("ready").is_some());
-    assert!(session.screen.node(tr!(status.connected)).is_some());
+    assert!(session.screen.node(tr!(status.disconnected)).is_none());
+    assert!(session.app.terminal.connected_for().is_some());
     session.render(vec![]);
     assert!(session
         .screen
@@ -1675,10 +1733,9 @@ fn capture_failure_stays_in_the_status_bar_until_reconnect() {
     session.wait_for("data after reconnect", |screen| {
         screen.node(&tr!(stats.byte_count, bytes = 12)).is_some()
     });
-    assert_eq!(
-        session.app.terminal.status_bar_hint().1,
-        tr!(status.recording)
-    );
+    assert!(session.screen.node(tr!(status.previous_failed)).is_none());
+    assert!(session.screen.node(tr!(status.failed)).is_none());
+    assert!(session.app.terminal.connected_for().is_some());
     let stale_error = has_error(&session.screen);
     drop(session);
     assert_eq!(good.recorded_bytes().rx, b"ready\n");
@@ -1917,7 +1974,8 @@ fn reconnect_before_the_first_status_draw_reports_the_old_failure_once() {
         reason = "late write"
     );
     assert!(session.screen.node(&previous).is_some());
-    assert!(session.screen.node(tr!(status.connected)).is_some());
+    assert!(session.screen.node(tr!(status.disconnected)).is_none());
+    assert!(session.app.terminal.connected_for().is_some());
 }
 
 #[test]
@@ -1927,10 +1985,8 @@ fn simultaneous_capture_and_config_errors_are_only_in_the_status_bar() {
     let path = root.0.join("xilink.json");
     fs::write(&path, b"{broken").unwrap();
     session.click(tr!(settings.append_crlf));
-    let unsaved = |hint: &str| tr!(config.unsaved, hint = hint);
-    session.wait_for("config failure", |s| {
-        s.node(&unsaved(tr!(status.disconnected))).is_some()
-    });
+    let unsaved = tr!(config.unsaved);
+    session.wait_for("config failure", |s| s.node(unsaved).is_some());
     session
         .app
         .terminal
@@ -1942,7 +1998,11 @@ fn simultaneous_capture_and_config_errors_are_only_in_the_status_bar() {
             .nodes()
             .any(|node| node.value().is_some_and(|value| value.contains(text)))
     };
-    let both = unsaved(tr!(status.previous_failed));
+    let both = tr!(
+        status.combined,
+        capture = tr!(status.previous_failed),
+        config = unsaved
+    );
     assert!(session.screen.node(&both).is_some());
     assert!(!visible(&session.screen, tr!(config.conflict)));
     assert!(!visible(&session.screen, "capture write failed"));
@@ -1953,7 +2013,7 @@ fn simultaneous_capture_and_config_errors_are_only_in_the_status_bar() {
     session.render(vec![egui::Event::PointerGone]);
     session.click(tr!(port.open));
     session.wait_for("reconnected", |screen| screen.node("ready").is_some());
-    session.hover_status(&unsaved(tr!(status.connected)));
+    session.hover_status(unsaved);
     session.wait_for("remaining config error", |s| {
         visible(s, tr!(config.conflict))
     });
@@ -1962,7 +2022,7 @@ fn simultaneous_capture_and_config_errors_are_only_in_the_status_bar() {
     fs::remove_file(path).unwrap();
     session.click(tr!(settings.timestamp));
     session.wait_for("config recovered", |s| {
-        s.node(tr!(status.connected)).is_some()
+        s.node(unsaved).is_none() && s.node(tr!(status.duration)).is_some()
     });
     assert!(!visible(&session.screen, tr!(config.conflict)));
 }

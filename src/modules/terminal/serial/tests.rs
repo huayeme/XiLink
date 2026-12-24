@@ -132,7 +132,7 @@ impl Terminal {
         self.handle_background_events(app);
         assert_eq!(self.connection.state(), ConnectionState::Closed);
         assert_eq!(self.records.totals().0 - before, input.len() as u64);
-        assert!(self.capture_error().is_none());
+        assert!(self.connection.capture_error().is_none());
         let (builder, dtr, manual_rts) = rx.try_recv().unwrap();
         assert_eq!((dtr, manual_rts), (self.dtr, self.manual_rts));
         builder
@@ -329,7 +329,7 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
             None
         );
         assert_eq!(progress.load(Ordering::Relaxed), accepted);
-        let (queue, _) = receiver.take();
+        let (queue, ..) = receiver.take();
         assert_eq!(
             queue
                 .iter()
@@ -375,7 +375,7 @@ fn open_and_read_failures_end_the_session_with_an_error() {
             &Control::default(),
             4,
         );
-        let (events, connected) = receiver.take();
+        let (events, connected, _) = receiver.take();
         assert!(!connected);
         assert!(matches!(events.back(), Some(BackgroundEvent::Closed(Some(e))) if e == &expected));
     }
@@ -409,7 +409,7 @@ fn close_drains_pending_input_even_if_the_display_is_overloaded() {
         64,
     );
     assert_eq!(report.result(), Some(&Ok(())));
-    let (events, connected) = receiver.take();
+    let (events, connected, _) = receiver.take();
     assert!(!connected);
     assert!(matches!(events.front(), Some(BackgroundEvent::Opened(_))));
     assert!(matches!(events.back(), Some(BackgroundEvent::Closed(None))));
@@ -449,7 +449,7 @@ fn capture_failure_is_reported_once_and_does_not_stop_serial_input() {
     );
     let message = report.result().unwrap().as_ref().unwrap_err();
     assert!(message.contains(tr!(directory.is_file)) && message.contains("file"));
-    let (events, _) = receiver.take();
+    let (events, ..) = receiver.take();
     assert!(matches!(&events[1], BackgroundEvent::Data{bytes,..} if bytes == b"hello"));
     assert!(matches!(events.back(), Some(BackgroundEvent::Closed(None))));
     assert_eq!(fs::read(blocked).unwrap(), b"existing");
@@ -486,7 +486,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
     );
     assert_eq!(port.tx, b"abcd");
     assert!(port.queued.take().is_empty());
-    let (mut events, _) = receiver.take();
+    let (mut events, ..) = receiver.take();
     let mut ids = Vec::new();
     for sent in [b"ab", b"cd"] {
         let Some(BackgroundEvent::Data {
@@ -650,9 +650,9 @@ fn previous_capture_failure_after_reconnect_is_announced_once() {
         terminal.handle_background_events(&app);
     }
     assert!(terminal.is_open());
-    assert!(terminal.capture_error().is_none());
+    assert!(terminal.connection.capture_error().is_none());
     assert!(terminal.connection.finishing.is_empty());
-    assert_eq!(terminal.status_bar_hint().1, tr!(status.recording));
+    assert!(terminal.connection.capturing());
     terminal.on_exit(&app);
     assert_eq!(root.recorded_bytes().rx, b"new");
     let failures: Vec<_> = notices.try_iter().filter(|n| n.is_error).collect();
@@ -675,6 +675,7 @@ impl Connection {
     ) -> Self {
         Self {
             state,
+            sample: None,
             current: Some(SerialWorker {
                 port: "mock".into(),
                 capture: Recording::Disabled,
@@ -721,7 +722,10 @@ fn a_failure_seen_between_poll_and_reconnect_is_not_reported_twice() {
     let failure = terminal.connection.mock_recording();
     terminal.handle_background_events(&app);
     failure("finalization failed");
-    let visible = terminal.present_status().2.is_some();
+    let visible = terminal
+        .present_capture_error()
+        .map(|(_, reason)| reason)
+        .is_some();
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
     terminal.on_exit(&app);
     let notifications = notices
@@ -737,11 +741,69 @@ fn a_delivered_failure_is_not_replayed_when_the_worker_retires() {
     let mut terminal = Terminal::default();
     terminal.mock_capture_failure("write failed");
     terminal.handle_background_events(&app);
-    assert_eq!(terminal.present_status().2, Some("write failed"));
+    assert_eq!(
+        terminal.present_capture_error().map(|(_, reason)| reason),
+        Some("write failed")
+    );
     terminal.open_live_mock(&app, &CapturePreferences::default(), b"next");
     terminal.on_exit(&app);
-    assert!(terminal.capture_error().is_none());
+    assert!(terminal.connection.capture_error().is_none());
     assert!(!notices.try_iter().any(|notice| notice.is_error));
+}
+
+#[test]
+fn rate_includes_overflow_and_excludes_queued_writes_and_retired_sessions() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (events, receiver) = event_channel(Wake::default());
+    let (requests, _pending) = flume::bounded(1);
+    let mut terminal = Terminal {
+        connection: Connection::mock(ConnectionState::Opening, receiver, Some(requests)),
+        ..Default::default()
+    };
+    terminal.records.set_paused(true, Default::default());
+    events.control(BackgroundEvent::Opened("mock".into()));
+    terminal.handle_background_events(&app);
+    terminal.connection.send(vec![0; 100]).unwrap();
+    events.data(
+        CaptureDirection::Rx,
+        Local::now(),
+        &vec![0; DISPLAY_QUEUE_BYTES + 1],
+        None,
+    );
+    events.data(CaptureDirection::Tx, Local::now(), b"OK", None);
+    let snapshot = || {
+        let queue = events.queue.upgrade().unwrap();
+        let locked = queue.lock().unwrap();
+        locked
+            .traffic
+            .as_ref()
+            .unwrap()
+            .sample(Instant::now() + Duration::from_millis(500))
+    };
+    let rates = [DISPLAY_QUEUE_BYTES as u64 + 1, 2];
+    assert_eq!(snapshot().rates, rates);
+    terminal.handle_background_events(&app);
+    assert!(terminal.records.paused());
+    assert_eq!(terminal.records.totals(), (rates[0], rates[1]));
+    let [rx, tx] = terminal.records.transfer_rows(Some(snapshot()));
+    assert_eq!(rx.rate, "262.15 KB/s");
+    assert_eq!(rx.exact_rate, "262145 B/s");
+    assert_eq!(tx.rate, "2 B/s");
+    terminal.records.clear_records();
+    assert_eq!(snapshot().rates, rates);
+    events.control(BackgroundEvent::Closed(None));
+    terminal.handle_background_events(&app);
+    assert!(terminal.connection.sample().is_none());
+    for row in terminal.records.transfer_rows(terminal.connection.sample()) {
+        assert_eq!(row.rate, "0 B/s");
+    }
+    events.control(BackgroundEvent::Opened("mock".into()));
+    terminal.handle_background_events(&app);
+    assert_eq!(snapshot().rates, [0, 0]);
+    drop(events);
+    terminal.handle_background_events(&app);
+    assert!(notices.try_recv().unwrap().is_error);
+    assert!(terminal.connection.sample().is_none());
 }
 
 #[test]

@@ -176,10 +176,8 @@ fn exiting_with_a_live_connection_closes_the_port_and_finalizes_capture() {
         .open_live_mock(&tx, &app.config.get().capture_preferences, b"last packet");
     app.on_exit(None);
 
-    assert!(matches!(
-        app.terminal.status_bar_hint().0,
-        xilink_ui::controls::Status::Idle
-    ));
+    assert_eq!(app.terminal.connected_for(), None);
+    assert!(app.terminal.ready_for_restart());
     let session = records.only_child();
     assert_eq!(records.recorded_bytes().rx, b"last packet");
     assert_eq!(fs::read_dir(session).unwrap().count(), 1);

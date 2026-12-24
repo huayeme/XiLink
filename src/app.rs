@@ -1,6 +1,7 @@
 use crate::core::config::{self, ConfigStore, ExitSaveError, Persistence, Subscription};
 use crate::core::events::{NoticeInbox, Notices, Wake};
 use crate::core::logger::RuntimeLog;
+use crate::core::resources::ProcessMonitor;
 use crate::core::update::{Instance, RestartGuard, Updates};
 use crate::modules::{settings::SettingsModule, terminal::Terminal};
 use eframe::egui;
@@ -10,6 +11,7 @@ use xilink_ui::{controls, Icon, ThemeConfig, ThreePanelLayout, TitleBar, Window}
 
 #[cfg(windows)]
 mod clipboard;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +32,7 @@ pub struct MyApp {
     repaint: Subscription,
     persistence: Persistence,
     runtime_log: Option<RuntimeLog>,
+    process: ProcessMonitor,
     window: Window,
 }
 
@@ -82,6 +85,7 @@ impl MyApp {
 
             window: Window::default(),
             runtime_log: None,
+            process: ProcessMonitor::default(),
             repaint: config.subscribe(),
             config,
             persistence,
@@ -108,6 +112,7 @@ impl eframe::App for MyApp {
         self.terminal.poll_ports(ctx, &self.notices);
         self.terminal.handle_background_events(&self.notices);
 
+        self.process.poll(wake);
         self.persistence.update(wake, &self.config);
         if self.settings.poll_updates(
             wake,
@@ -162,24 +167,14 @@ impl eframe::App for MyApp {
                     });
                 });
                 content.region(ui, status, true, |ui| {
-                    let (level, hint, capture_error) = self.terminal.present_status();
-                    let config_error = self.persistence.failure();
-                    let response = if config_error.is_some() {
-                        let text = tr!(config.unsaved, hint = hint);
-                        controls::status(ui, theme, status, &text, controls::Status::Error)
-                    } else {
-                        controls::status(ui, theme, status, hint, level)
-                    };
-                    if capture_error.is_some() || config_error.is_some() {
-                        response.on_hover_ui(|ui| {
-                            if let Some(reason) = capture_error {
-                                controls::label(ui, tr!(capture.stopped, reason = reason));
-                            }
-                            if let Some(error) = config_error {
-                                controls::label(ui, error);
-                            }
-                        });
-                    }
+                    status::show(
+                        ui,
+                        theme,
+                        status,
+                        &mut self.terminal,
+                        self.process.usage(),
+                        self.persistence.failure(),
+                    );
                 });
                 if self.settings.is_open() {
                     content.dim(ui);

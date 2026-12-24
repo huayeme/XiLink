@@ -4,6 +4,7 @@ pub mod config;
 pub mod data_pipeline;
 pub mod events;
 pub mod logger;
+pub(crate) mod resources;
 #[cfg(windows)]
 pub(crate) mod signal;
 pub(crate) mod update;

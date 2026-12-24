@@ -3,7 +3,7 @@ use crate::core::config::{CapturePreferences, SerialPreferences};
 use crate::core::events::{Notices, Wake};
 use eframe::egui;
 use xilink_i18n::tr;
-use xilink_ui::{controls, controls::Status, Icon, PanelLimit, ThemeConfig, ThreePanelLayout};
+use xilink_ui::{controls, Icon, PanelLimit, ThemeConfig, ThreePanelLayout};
 
 mod draft;
 mod records;
@@ -274,36 +274,19 @@ impl Terminal {
         });
     }
 
-    fn capture_error(&self) -> Option<&str> {
-        self.connection.capture_error()
+    pub(crate) fn connected_for(&self) -> Option<std::time::Duration> {
+        self.connection.sample().map(|sample| sample.elapsed)
     }
 
-    pub(crate) fn present_status(&mut self) -> (Status, &'static str, Option<&str>) {
-        let (level, hint) = self.status_bar_hint();
-        let reason = if matches!(level, Status::Error) {
-            self.connection.present_capture_error()
+    pub(crate) fn present_capture_error(&mut self) -> Option<(&'static str, &str)> {
+        let hint = if self.connection.state() == ConnectionState::Closed {
+            tr!(status.previous_failed)
         } else {
-            None
+            tr!(status.failed)
         };
-        (level, hint, reason)
-    }
-
-    pub fn status_bar_hint(&self) -> (Status, &'static str) {
-        match self.connection.state() {
-            ConnectionState::Closed if self.capture_error().is_some() => {
-                (Status::Error, tr!(status.previous_failed))
-            }
-            ConnectionState::Closed => (Status::Idle, tr!(status.disconnected)),
-            ConnectionState::Opening => (Status::Pending, tr!(status.opening)),
-            ConnectionState::Open if self.capture_error().is_some() => {
-                (Status::Error, tr!(status.failed))
-            }
-            ConnectionState::Open if self.connection.capturing() => {
-                (Status::Active, tr!(status.recording))
-            }
-            ConnectionState::Open => (Status::Active, tr!(status.connected)),
-            ConnectionState::Closing => (Status::Pending, tr!(status.closing)),
-        }
+        self.connection
+            .present_capture_error()
+            .map(|reason| (hint, reason))
     }
 
     pub fn on_exit(&mut self, app_tx: &Notices) {
@@ -504,31 +487,7 @@ impl Terminal {
             );
         });
         form.section(ui, Icon::Chart, tr!(stats.title), |ui| {
-            let (rx_bytes, tx_bytes) = self.records.totals();
-            for (kind, tone, key, bytes) in [
-                (
-                    Icon::Down,
-                    controls::Tone::Accent,
-                    tr!(stats.received),
-                    rx_bytes,
-                ),
-                (
-                    Icon::Up,
-                    controls::Tone::Positive,
-                    tr!(stats.sent),
-                    tx_bytes,
-                ),
-            ] {
-                controls::metric_row(
-                    ui,
-                    t,
-                    kind,
-                    tone,
-                    key,
-                    &format_bytes(bytes),
-                    &tr!(stats.byte_count, bytes = bytes),
-                );
-            }
+            controls::transfer_stats(ui, t, self.records.transfer_rows(self.connection.sample()));
         });
     }
 
@@ -541,6 +500,13 @@ impl Terminal {
         prefs: &mut SerialPreferences,
         capture: &CapturePreferences,
     ) {
+        if let Some(sample) = self.connection.sample() {
+            ui.ctx().request_repaint_after(
+                sample
+                    .next
+                    .saturating_duration_since(std::time::Instant::now()),
+            );
+        }
         // Keep focused widgets alive for IME, shortcuts and popup interactions.
         // Background events are always drained separately by App::logic.
         if ui.opacity() == 0.0
@@ -578,7 +544,8 @@ impl Terminal {
                 .show(ui, |ui| self.config(ui, t, tx, prefs, capture));
         });
         controls::panel(ui, t, rects.top, "receive", |ui| {
-            self.records.show(self.connection.state(), ui, t, tx, prefs)
+            self.records
+                .show(self.connection.connected(), ui, t, tx, prefs)
         });
         controls::panel(ui, t, rects.bottom, "send", |ui| {
             self.draft.show(&self.connection, ui, t, tx, prefs)
