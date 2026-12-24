@@ -268,6 +268,32 @@ fn large_counters_and_rates_fit_the_narrowest_sidebar() {
 }
 
 #[test]
+fn spacing_between_controls_in_status_bar_tracks_the_displayed_values() {
+    let mut screen = TestUi::new();
+    screen.use_app_font();
+    let theme = ThemeConfig::default();
+    let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(776., 42.));
+    for (cpu, memory) in [
+        ("0.0%", "116.0 MB"),
+        ("9.9%", "38.6 MB"),
+        ("10.0%", "1024.0 MB"),
+        ("100.0%", "12288.0 MB"),
+        ("—", "—"),
+    ] {
+        screen.frame(vec![], |ui| {
+            theme.apply(ui);
+            controls::status(ui, &theme, bar, "00:18:42", cpu, memory, None);
+        });
+        let processor = screen.bounds(tr!(status.cpu));
+        let ram = screen.bounds(tr!(status.memory));
+        let clock = screen.bounds(tr!(status.duration));
+        assert_eq!(ram.x0 - processor.x1, 16. + 1. + 16., "{cpu} {memory}");
+        assert_eq!(f64::from(bar.right()) - ram.x1, 1. + 16., "{memory}");
+        assert_eq!(clock.x0 - f64::from(bar.left()), 1. + 16.);
+    }
+}
+
+#[test]
 fn spacing_between_controls_in_the_terminal() {
     let root = TestDir::new();
     let mut s = Session::start(&root);

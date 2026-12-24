@@ -103,17 +103,20 @@ pub fn status(
     card(ui, t, r);
     let p = ui.painter();
     let cy = r.center().y;
-    let inset = SECTION_GAP + 1.;
-    let metric = |x: f32, icon: Icon, tint: Color32, name: &str, value: &str| {
+    let stroke = line(t);
+    let inset = SECTION_GAP + stroke.width;
+    let metric = |anchor: f32, align: Align, icon: Icon, tint: Color32, name: &str, value: &str| {
         let label = p.layout_no_wrap(name.to_owned(), secondary_font(t), muted(t));
         let number = p.layout_no_wrap(value.to_owned(), secondary_font(t), t.text_color);
+        let width = ICON + 2. * INLINE_GAP + label.size().x + number.size().x;
+        let span = align.align_size_within_range(width, anchor..=anchor);
+        let bounds = Rect::from_x_y_ranges(span, r.y_range());
+        let x = bounds.left();
         let text_x = x + ICON + INLINE_GAP;
         let value_x = text_x + label.size().x + INLINE_GAP;
-        let end = value_x + number.size().x;
         let y = paint_centered_text(p, pos2(text_x, cy), Align::Min, label, muted(t));
         icon.paint_for_label(p, pos2(x + ICON / 2., y), ICON, tint);
         paint_centered_text(p, pos2(value_x, cy), Align::Min, number, t.text_color);
-        let bounds = Rect::from_x_y_ranges(x..=end, r.y_range());
         let response = ui.interact(bounds, ui.scope_id().with(name), Sense::hover());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), name));
@@ -121,47 +124,40 @@ pub fn status(
             node.set_label(name);
             node.set_value(value);
         });
-        end
+        bounds
     };
-    let left = metric(
+    let clock = metric(
         r.left() + inset,
+        Align::Min,
         Icon::Clock,
         t.icon_color,
         tr!(status.duration),
         duration,
     );
-    let width = |text: &str| {
-        p.layout_no_wrap(text.to_owned(), secondary_font(t), t.text_color)
-            .size()
-            .x
-    };
-    // Reserve space for changing digits so sampling never moves the icons.
-    let offset = ICON + 2. * INLINE_GAP;
-    let memory_x = r.right()
-        - inset
-        - offset
-        - width(tr!(status.memory))
-        - width(memory).max(width("888.8 MB"));
-    let divider = memory_x - SECTION_GAP - 0.5;
-    let cpu_x = divider
-        - SECTION_GAP
-        - 0.5
-        - offset
-        - width(tr!(status.cpu))
-        - width(cpu).max(width("100.0%"));
-    metric(cpu_x, Icon::Cpu, t.cpu_color, tr!(status.cpu), cpu);
-    metric(
-        memory_x,
+    // Work inward from the right edge. Padding to the widest sample would
+    // add the missing digits' width to the divider gap and the outer inset.
+    let ram = metric(
+        r.right() - inset,
+        Align::Max,
         Icon::Memory,
         t.memory_color,
         tr!(status.memory),
         memory,
     );
-    p.line_segment([pos2(divider, cy - 7.), pos2(divider, cy + 7.)], line(t));
+    let divider = ram.left() - SECTION_GAP - stroke.width / 2.;
+    let processor = metric(
+        divider - stroke.width / 2. - SECTION_GAP,
+        Align::Max,
+        Icon::Cpu,
+        t.cpu_color,
+        tr!(status.cpu),
+        cpu,
+    );
+    p.line_segment([pos2(divider, cy - 7.), pos2(divider, cy + 7.)], stroke);
 
     let error = error?;
-    let start = left + SECTION_GAP;
-    let width = (cpu_x - start - SECTION_GAP).max(0.);
+    let start = clock.right() + SECTION_GAP;
+    let width = (processor.left() - start - SECTION_GAP).max(0.);
     let text = egui::WidgetText::from(
         egui::RichText::new(error)
             .font(secondary_font(t))
