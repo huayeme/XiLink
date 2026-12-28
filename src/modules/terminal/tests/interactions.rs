@@ -980,3 +980,39 @@ fn confirmed_text_survives_click_outside_next_composition() {
         );
     }
 }
+
+#[test]
+fn port_selector_defaults_to_first_available_port_and_shows_empty_without_devices() {
+    let mut screen = TestUi::new();
+    let mut terminal = Terminal::default();
+    let (app, _notices) = crate::core::events::record_notices();
+    let theme = ThemeConfig::default();
+    let mut prefs = SerialPreferences::default();
+    let mut draw = |screen: &mut TestUi, t: &mut Terminal| {
+        screen.frame(vec![], |ui| {
+            theme.apply(ui);
+            ui.set_width(300.);
+            t.poll_ports(ui.ctx(), &app);
+            t.config(ui, &theme, &app, &mut prefs, &Default::default());
+        });
+    };
+
+    let (tx, rx) = flume::bounded(1);
+    terminal.port_scan = Some(rx);
+    draw(&mut screen, &mut terminal);
+    assert!(screen.node(tr!(port.scanning)).is_some());
+
+    tx.send(Ok(vec!["COM3".into(), "COM4".into()])).unwrap();
+    draw(&mut screen, &mut terminal);
+    assert_eq!(terminal.selected_port, "COM3");
+    assert!(screen.node("COM3").is_some());
+    assert!(screen.node(tr!(port.empty)).is_none());
+
+    let (tx, rx) = flume::bounded(1);
+    tx.send(Ok(Vec::new())).unwrap();
+    terminal.port_scan = Some(rx);
+    draw(&mut screen, &mut terminal);
+    assert!(terminal.selected_port.is_empty());
+    assert!(screen.node(tr!(port.empty)).is_some());
+    assert!(screen.node("COM3").is_none());
+}

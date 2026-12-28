@@ -127,7 +127,7 @@ cargo test --locked --workspace picking_the_same_directory
 
 ### 21　刷新串口列表后选中了另一台设备 · 防回归
 
-首次扫描只列出设备，由用户选择串口。手动刷新保留有效选择，通信期间不切换设备。模拟列表从 COM3、COM4 变成仅有 COM5，确认当前连接仍是 COM4，断开后清除失效选择，不擅自切到 COM5。[`port_scans_preserve`](../src/modules/terminal/tests/lifecycle.rs)
+启动或刷新时，若当前未选中有效串口且存在可用设备，默认选中首个可用串口，不再显示「请选择串口」占位文案；手动刷新保留已有有效选择，通信期间不切换设备。模拟列表从 COM3、COM4 变成仅有 COM5，确认当前连接仍是 COM4，断开后由于 COM4 已失效且 COM5 可用，回落选中首个可用串口 COM5；列表为空时清空选择并显示无设备。[`port_scans_preserve`](../src/modules/terminal/tests/lifecycle.rs)
 
 ### 22　发送按钮点过了，设备究竟收到没有 · 取舍
 

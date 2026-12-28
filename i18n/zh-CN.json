@@ -146,7 +146,6 @@
     "scan_stopped": "串口枚举线程已退出",
     "scan_result": "检测到 {count} 个串口",
     "connect_device": "请先连接设备并刷新串口列表",
-    "select_first": "请选择要打开的串口",
     "invalid_baud": "波特率必须为正整数",
     "start_failed": "无法启动串口线程: {error}",
     "undrained_exit": "应用退出前仍有发送未确认排空"
@@ -232,7 +231,6 @@
   "port": {
     "baud": "波特率",
     "scanning": "正在刷新…",
-    "select": "请选择串口",
     "empty": "无设备",
     "no_ports": "未检测到串口",
     "refreshing": "正在刷新串口…",

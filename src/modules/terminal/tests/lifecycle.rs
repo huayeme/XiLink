@@ -92,10 +92,8 @@ fn port_scans_preserve_user_choice_and_never_switch_a_live_connection() {
     };
     scan(&mut t, false, &["COM3", "COM4"]);
     assert!(notices.is_empty());
-    assert!(t.selected_port.is_empty());
-    scan(&mut t, false, &["COM3"]);
-    assert!(t.selected_port.is_empty());
-    assert!(matches!(t.port_settings(), Err(message) if message == tr!(serial.select_first)));
+    assert_eq!(t.selected_port, "COM3");
+    assert_eq!(t.port_settings().unwrap().name, "COM3");
     t.selected_port = "COM4".into();
     scan(&mut t, true, &["COM3", "COM4"]);
     assert_eq!(t.selected_port, "COM4");
@@ -106,10 +104,13 @@ fn port_scans_preserve_user_choice_and_never_switch_a_live_connection() {
     t.connection = Connection::mock(ConnectionState::Open, rx, None);
     events.control(BackgroundEvent::Closed(None));
     t.handle_background_events(&app);
+    assert_eq!(t.selected_port, "COM5");
+    scan(&mut t, true, &[]);
     assert!(t.selected_port.is_empty());
-    scan(&mut t, true, &["COM5"]);
-    assert!(t.selected_port.is_empty());
-    assert_eq!(notices.len(), 3);
+    assert!(matches!(t.port_settings(), Err(message) if message == tr!(serial.connect_device)));
+    scan(&mut t, true, &["COM6", "COM7"]);
+    assert_eq!(t.selected_port, "COM6");
+    assert_eq!(notices.len(), 4);
 }
 
 #[test]

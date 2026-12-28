@@ -151,6 +151,12 @@ impl Terminal {
         Ok(())
     }
 
+    fn reconcile_selected_port(available_ports: &[String], selected_port: &mut String) {
+        if !available_ports.contains(selected_port) {
+            *selected_port = available_ports.first().cloned().unwrap_or_default();
+        }
+    }
+
     pub fn poll_ports(&mut self, ctx: &egui::Context, tx: &Notices) {
         if std::mem::take(&mut self.initial_port_scan) {
             if let Err(error) = self.refresh_ports(ctx, false) {
@@ -167,10 +173,8 @@ impl Terminal {
         match result {
             Ok(ports) => {
                 self.available_ports = ports;
-                if self.connection.state() == ConnectionState::Closed
-                    && !self.available_ports.contains(&self.selected_port)
-                {
-                    self.selected_port.clear();
+                if self.connection.state() == ConnectionState::Closed {
+                    Self::reconcile_selected_port(&self.available_ports, &mut self.selected_port);
                 }
                 if self.notify_port_scan {
                     tx.info(tr!(serial.scan_result, count = self.available_ports.len()));
@@ -193,11 +197,7 @@ impl Terminal {
 
     fn port_settings(&self) -> Result<PortSettings, &'static str> {
         if self.selected_port.is_empty() {
-            return Err(if self.available_ports.is_empty() {
-                tr!(serial.connect_device)
-            } else {
-                tr!(serial.select_first)
-            });
+            return Err(tr!(serial.connect_device));
         }
         let baud_rate = self
             .baud_rate_str
@@ -258,9 +258,7 @@ impl Terminal {
                 if matches!(previous, ConnectionState::Open | ConnectionState::Closing) {
                     self.records.end_session();
                 }
-                if !self.available_ports.contains(&self.selected_port) {
-                    self.selected_port.clear();
-                }
+                Self::reconcile_selected_port(&self.available_ports, &mut self.selected_port);
                 let interrupted = self.draft.interrupted();
                 match (error, interrupted) {
                     (Some(error), Some(draft)) => app_tx.error(format!("{error}\n{draft}")),
@@ -315,8 +313,6 @@ impl Terminal {
                 let port = if terminal.selected_port.is_empty() {
                     if terminal.port_scan.is_some() {
                         tr!(port.scanning)
-                    } else if !terminal.available_ports.is_empty() {
-                        tr!(port.select)
                     } else {
                         tr!(port.empty)
                     }
