@@ -214,8 +214,9 @@ impl Records {
         self.data_view.clear();
     }
 
-    pub(super) fn has_active_filter(&self) -> bool {
-        self.filter.has_active_rules()
+    pub(super) fn has_active_filter(&mut self, prefs: SerialPreferences) -> bool {
+        let (mode, _) = self.display_format(prefs);
+        self.filter.is_filtering(mode)
     }
 
     pub(super) fn focus_filter(&mut self) {
@@ -421,18 +422,17 @@ impl Records {
             );
         } else if let Some(active_mode) = self.filtered.mode {
             let lines = &self.cached_rx_lines;
-            let filter = &self.filter;
+            let mut highlights = self.filter.highlighter(active_mode);
             self.data_view.show_keyed_highlighted(
                 ui,
                 t,
                 &self.filtered.indices,
                 prefs.auto_scroll,
                 |&index| lines[index].position,
-                |&index, out| {
-                    let line = &lines[index];
-                    filter.collect_highlights(line, active_mode, out);
-                    (line.text(), line.sent)
-                },
+                (
+                    |&index| (lines[index].text(), lines[index].sent),
+                    |&index, visible, out| highlights.collect(&lines[index], visible, out),
+                ),
             );
         } else {
             self.data_view.show_keyed(

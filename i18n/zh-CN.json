@@ -330,6 +330,7 @@
     "progress_total": "{sent} / {total}",
     "completed": "定时发送已完成，共发送 {count} 次",
     "stopped": "定时发送已停止：{reason}",
+    "previous_failed": "上一轮定时指令发送失败：{reason}",
     "disconnected": "串口已断开，定时发送已停止",
     "interrupted": "定时发送未确认排空，驱动已接受 {accepted}/{total} 字节"
   },

@@ -551,7 +551,21 @@ fn a_single_long_record_only_lays_out_visible_columns() {
                 },
                 |ui| {
                     theme.apply(ui);
-                    view.show(ui, &theme, &[&text], false, |row| (row.as_str(), false));
+                    view.show_keyed_highlighted(
+                        ui,
+                        &theme,
+                        &[&text],
+                        false,
+                        |_| (),
+                        (
+                            |row| (row.as_str(), false),
+                            |row, span, out| {
+                                assert!(span.len() < 2048);
+                                assert!(row.get(span.clone()).is_some());
+                                out.push(span);
+                            },
+                        ),
+                    );
                 },
             );
             out.textures_delta.clear();

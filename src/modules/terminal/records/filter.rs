@@ -55,62 +55,150 @@ impl Matcher {
         }
     }
 
-    fn collect_highlights(&self, line: &LogLine, out: &mut Vec<Range<usize>>) {
-        let base = line.body_offset();
+    fn context(&self) -> usize {
+        match self {
+            Self::ExactBytes(bytes) | Self::AsciiInsensitive(bytes) => bytes.len() - 1,
+            Self::HexText(text) => text.len() - 1,
+            Self::HexBytes(bytes) => bytes.len() * 3,
+            Self::UnicodeInsensitive(text) => text.len() * 4,
+            Self::Regex(_) => 256,
+        }
+    }
+
+    fn mark(
+        &self,
+        line: &LogLine,
+        window: Range<usize>,
+        marks: &mut Marks<'_>,
+        regex_budget: &mut usize,
+    ) {
+        let body = line.body();
+        let base = window.start;
         match self {
             Self::ExactBytes(needle) => {
-                let body = line.body().as_bytes();
-                let mut pos = 0;
-                while let Some(rel) = find_bytes(&body[pos..], needle) {
-                    let start = pos + rel;
-                    let end = start + needle.len();
-                    out.push((base + start)..(base + end));
-                    pos = end;
+                for at in memchr::memmem::find_iter(&body.as_bytes()[window], needle) {
+                    marks.set(base + at..base + at + needle.len());
                 }
             }
             Self::AsciiInsensitive(lower) => {
-                let body = line.body().as_bytes();
-                let mut pos = 0;
-                while let Some(rel) = find_ascii_insensitive(&body[pos..], lower) {
-                    let start = pos + rel;
-                    let end = start + lower.len();
-                    out.push((base + start)..(base + end));
-                    pos = end;
+                let folded = body.as_bytes()[window].to_ascii_lowercase();
+                for at in memchr::memmem::find_iter(&folded, lower) {
+                    marks.set(base + at..base + at + lower.len());
                 }
             }
             Self::UnicodeInsensitive(lower) => {
-                collect_unicode_insensitive(line.body(), lower, base, out);
+                collect_unicode_insensitive(&body[window], lower, base, marks);
             }
             Self::HexBytes(needle) => {
-                let raw = line.raw_bytes();
-                let mut pos = 0;
-                while let Some(rel) = find_bytes(&raw[pos..], needle) {
-                    let byte_start = pos + rel;
-                    let byte_end = byte_start + needle.len();
-                    let text_start = base + byte_start * 3;
-                    let text_end = base + byte_end * 3 - 1;
-                    out.push(text_start..text_end);
-                    pos = byte_end;
+                // Displayed HEX uses two digits per byte with a space between pairs.
+                let first = base / 3;
+                let bytes = &line.raw_bytes()[first..window.end.div_ceil(3)];
+                for at in memchr::memmem::find_iter(bytes, needle) {
+                    let start = (first + at) * 3;
+                    marks.set(start..start + needle.len() * 3 - 1);
                 }
             }
             Self::HexText(upper) => {
-                let body = line.body().as_bytes();
-                let needle = upper.as_bytes();
-                let mut pos = 0;
-                while let Some(rel) = find_bytes(&body[pos..], needle) {
-                    let start = pos + rel;
-                    let end = start + needle.len();
-                    out.push((base + start)..(base + end));
-                    pos = end;
+                for at in memchr::memmem::find_iter(&body.as_bytes()[window], upper.as_bytes()) {
+                    marks.set(base + at..base + at + upper.len());
                 }
             }
             Self::Regex(re) => {
-                for m in re.find_iter(line.body()) {
-                    if m.start() < m.end() {
-                        out.push((base + m.start())..(base + m.end()));
-                    }
+                // Keep anchors and word boundaries relative to the original string.
+                // Successive regex searches can rescan the entire window for each hit.
+                let cost = window.len();
+                let input = regex_automata::Input::new(body).span(window);
+                for m in re.find_iter(input).take(*regex_budget / cost) {
+                    *regex_budget -= cost;
+                    marks.set(m.start()..m.end());
                 }
             }
+        }
+    }
+}
+
+// Only decoration is budgeted. Filtering and copying always use the complete record.
+const MAX_VISIBLE_BYTES: usize = 4096;
+const HIGHLIGHT_SCAN_BYTES: usize = 512 * 1024;
+const HIGHLIGHT_RANGES: usize = 4096;
+
+pub(crate) struct Highlighter<'a> {
+    rules: &'a [Matcher],
+    remaining_bytes: usize,
+    remaining_ranges: usize,
+    regex_budget: usize,
+    mask: Vec<bool>,
+}
+
+// A byte mask unions adjacent and overlapping hits as they arrive, across all rules.
+struct Marks<'a> {
+    start: usize,
+    bytes: &'a mut [bool],
+}
+
+impl Marks<'_> {
+    fn set(&mut self, hit: Range<usize>) {
+        let start = hit.start.saturating_sub(self.start);
+        let end = hit.end.saturating_sub(self.start).min(self.bytes.len());
+        if start < end {
+            self.bytes[start..end].fill(true);
+        }
+    }
+}
+
+impl Highlighter<'_> {
+    pub(crate) fn collect(
+        &mut self,
+        line: &LogLine,
+        visible: Range<usize>,
+        out: &mut Vec<Range<usize>>,
+    ) {
+        if self.rules.is_empty() || self.remaining_bytes == 0 || self.remaining_ranges == 0 {
+            return;
+        }
+        let base = line.body_offset();
+        let body = line.body();
+        let start = body.ceil_char_boundary(visible.start.saturating_sub(base));
+        let end = body.floor_char_boundary(
+            visible
+                .end
+                .saturating_sub(base)
+                .min(start + MAX_VISIBLE_BYTES),
+        );
+        if start >= end {
+            return;
+        }
+        self.mask.clear();
+        self.mask.resize(end - start, false);
+        let mut marks = Marks {
+            start,
+            bytes: &mut self.mask,
+        };
+        for rule in self.rules {
+            // Include neighboring bytes for hits crossing either viewport edge.
+            let pad = rule.context().min(MAX_VISIBLE_BYTES);
+            let window = body.floor_char_boundary(start.saturating_sub(pad))
+                ..body.ceil_char_boundary(end + pad);
+            if window.len() > self.remaining_bytes {
+                self.remaining_bytes = 0;
+                break;
+            }
+            self.remaining_bytes -= window.len();
+            rule.mark(line, window, &mut marks, &mut self.regex_budget);
+            if marks.bytes.iter().all(|&marked| marked) {
+                break;
+            }
+        }
+        let mut offset = base + start;
+        for run in self.mask.chunk_by(|a, b| a == b) {
+            if run[0] {
+                out.push(offset..offset + run.len());
+                self.remaining_ranges -= 1;
+                if self.remaining_ranges == 0 {
+                    break;
+                }
+            }
+            offset += run.len();
         }
     }
 }
@@ -141,16 +229,6 @@ impl CompiledFilter {
             FilterCombine::Any => self.includes.iter().any(|rule| rule.matches(line)),
             FilterCombine::All => self.includes.iter().all(|rule| rule.matches(line)),
         }
-    }
-
-    fn collect_highlights(&self, line: &LogLine, out: &mut Vec<Range<usize>>) {
-        if self.includes.is_empty() {
-            return;
-        }
-        for rule in &self.includes {
-            rule.collect_highlights(line, out);
-        }
-        merge_ranges(out);
     }
 }
 
@@ -195,12 +273,6 @@ impl FilterState {
         }
     }
 
-    pub(crate) fn has_active_rules(&self) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| rule.enabled && !rule.query.is_empty())
-    }
-
     pub(crate) fn is_filtering(&mut self, mode: DisplayMode) -> bool {
         self.ensure_compiled(mode);
         self.compiled.is_active()
@@ -211,16 +283,19 @@ impl FilterState {
         self.compiled.matches(line, self.combine)
     }
 
-    pub(crate) fn collect_highlights(
-        &self,
-        line: &LogLine,
-        mode: DisplayMode,
-        out: &mut Vec<Range<usize>>,
-    ) {
-        if !self.highlight || self.compiled_key != Some((self.revision, mode)) {
-            return;
+    pub(crate) fn highlighter(&self, mode: DisplayMode) -> Highlighter<'_> {
+        let enabled = self.highlight && self.compiled_key == Some((self.revision, mode));
+        Highlighter {
+            rules: if enabled {
+                &self.compiled.includes
+            } else {
+                &[]
+            },
+            remaining_bytes: HIGHLIGHT_SCAN_BYTES,
+            remaining_ranges: HIGHLIGHT_RANGES,
+            regex_budget: 4 * 1024 * 1024,
+            mask: Vec::new(),
         }
-        self.compiled.collect_highlights(line, out);
     }
 
     pub(crate) fn ensure_compiled(&mut self, mode: DisplayMode) {
@@ -549,12 +624,7 @@ fn find_ascii_insensitive(haystack: &[u8], lower_needle: &[u8]) -> Option<usize>
     None
 }
 
-fn collect_unicode_insensitive(
-    body: &str,
-    lower_needle: &str,
-    base: usize,
-    out: &mut Vec<Range<usize>>,
-) {
+fn collect_unicode_insensitive(body: &str, lower_needle: &str, base: usize, marks: &mut Marks<'_>) {
     if lower_needle.is_empty() {
         return;
     }
@@ -577,28 +647,10 @@ fn collect_unicode_insensitive(
         if let (Some(&(orig_s, _)), Some(&(_, orig_e))) =
             (orig_start.get(start), orig_start.get(end.saturating_sub(1)))
         {
-            out.push((base + orig_s)..(base + orig_e));
+            marks.set((base + orig_s)..(base + orig_e));
         }
         pos = end;
     }
-}
-
-fn merge_ranges(ranges: &mut Vec<Range<usize>>) {
-    if ranges.len() <= 1 {
-        return;
-    }
-    ranges.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut write = 0;
-    for read in 1..ranges.len() {
-        let next = ranges[read].clone();
-        if next.start <= ranges[write].end {
-            ranges[write].end = ranges[write].end.max(next.end);
-        } else {
-            write += 1;
-            ranges[write] = next;
-        }
-    }
-    ranges.truncate(write + 1);
 }
 
 #[cfg(test)]
@@ -626,5 +678,120 @@ impl FilterState {
     pub(crate) fn rule_errors(&mut self, mode: DisplayMode) -> &[Option<String>] {
         self.ensure_compiled(mode);
         &self.compiled.errors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::terminal_log::{LogCache, Packet};
+    use chrono::Local;
+
+    fn line(bytes: &[u8], mode: DisplayMode) -> LogLine {
+        let packet = Packet::fragment(Local::now(), bytes.to_vec(), true, Some((1, true)));
+        LogCache::default()
+            .render([&packet], mode, true)
+            .pop()
+            .unwrap()
+    }
+
+    fn filter(queries: &[&str], regex: bool, mode: DisplayMode) -> FilterState {
+        let mut filter = FilterState::default();
+        filter.set_rules(
+            queries
+                .iter()
+                .enumerate()
+                .map(|(id, query)| FilterRule {
+                    id: id as u64,
+                    enabled: true,
+                    exclude: false,
+                    query: query.to_string(),
+                })
+                .collect(),
+        );
+        filter.set_options(FilterCombine::Any, false, regex, true);
+        assert!(filter.is_filtering(mode));
+        filter
+    }
+
+    #[test]
+    fn highlights_clip_crossing_hits_and_skip_the_timestamp_and_direction() {
+        let mixed = format!("aÄ{}Z", tr!(sample.first));
+        let query = format!("ä{}z", tr!(sample.first));
+        for (mode, body, queries, span) in [
+            (DisplayMode::Ascii, "abcd", vec!["ab", "bC", "cd"], 1..3),
+            (
+                DisplayMode::Ascii,
+                mixed.as_str(),
+                vec![query.as_str()],
+                3..6,
+            ),
+            (DisplayMode::Hex, "ABCD", vec!["4142", "4243"], 1..7),
+            (DisplayMode::Hex, "ABCD", vec!["1 42"], 2..4),
+        ] {
+            let line = line(body.as_bytes(), mode);
+            let base = line.body_offset();
+            let filter = filter(&queries, false, mode);
+            let mut hl = filter.highlighter(mode);
+            let mut out = Vec::new();
+            hl.collect(&line, 0..base, &mut out);
+            assert!(out.is_empty());
+            let expected = base + span.start..base + span.end;
+            hl.collect(&line, expected.clone(), &mut out);
+            assert_eq!(out, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn regex_anchors_use_real_line_edges_when_scrolled() {
+        let mode = DisplayMode::Ascii;
+        let line = line(&vec![b'A'; 16384], mode);
+        let base = line.body_offset();
+        let mut f = filter(&["^A{260}", "A{260}$"], true, mode);
+        assert!(f.matches(&line, mode));
+        let span = base + 8000..base + 8100;
+        let mut ranges = Vec::new();
+        let mut hl = f.highlighter(mode);
+        hl.collect(&line, span.clone(), &mut ranges);
+        assert!(ranges.is_empty());
+        let mut dense = filter(&["a"], true, mode);
+        let mut hl = dense.highlighter(mode);
+        hl.regex_budget = 1;
+        hl.collect(&line, span.clone(), &mut ranges);
+        assert!(ranges.is_empty());
+        assert!(dense.matches(&line, mode));
+        let f = filter(&["a+"], true, mode);
+        f.highlighter(mode)
+            .collect(&line, span.clone(), &mut ranges);
+        assert_eq!(ranges, vec![span]);
+    }
+
+    #[test]
+    fn exhausting_highlight_limits_never_changes_filtering() {
+        let mode = DisplayMode::Ascii;
+        let line = line("AB".repeat(4096).as_bytes(), mode);
+        let mut f = filter(&["A"], false, mode);
+        let mut ranges = Vec::new();
+        let mut hl = f.highlighter(mode);
+        let mut emitted = 0;
+        for _ in 0..8 {
+            ranges.clear();
+            hl.collect(&line, 0..line.text().len(), &mut ranges);
+            emitted += ranges.len();
+        }
+        assert_eq!(emitted, HIGHLIGHT_RANGES);
+        assert!(ranges.is_empty());
+        assert!(hl.mask.len() <= MAX_VISIBLE_BYTES);
+        assert!(f.matches(&line, mode));
+        let mut hl = f.highlighter(mode);
+        hl.remaining_bytes = 1;
+        hl.collect(&line, 0..line.text().len(), &mut ranges);
+        assert!(ranges.is_empty());
+        assert!(f.matches(&line, mode));
+        f.set_options(FilterCombine::Any, false, false, false);
+        assert!(f.matches(&line, mode));
+        f.highlighter(mode)
+            .collect(&line, 0..line.text().len(), &mut ranges);
+        assert!(ranges.is_empty());
     }
 }

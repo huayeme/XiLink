@@ -139,7 +139,9 @@ impl eframe::App for MyApp {
         }
         let logging = self.config.get().runtime_log_enabled;
         let theme = &ThemeConfig::for_appearance(self.config.get().appearance);
-        let title_tools = self.terminal.title_tools();
+        let title_tools = self
+            .terminal
+            .title_tools(self.config.get().serial_preferences);
         let title = TitleBar {
             name: env!("CARGO_BIN_NAME"),
             icon: Icon::Original(include_str!("static/icons/XiLink.svg")),

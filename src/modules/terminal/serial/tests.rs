@@ -1045,3 +1045,114 @@ fn stop_scheduled_send_releases_queue_and_wakes_restarted_run() {
         matches!(receiver.take().0.back(), Some(BackgroundEvent::SendDrained(SendOrigin::Scheduled(run))) if *run == current)
     );
 }
+
+#[test]
+fn stopped_run_reports_partial_timeout_even_after_restart() {
+    for restart in [false, true] {
+        let (app, notices) = crate::core::events::record_notices();
+        let (tx, requests) = flume::bounded(2);
+        let (events, receiver) = event_channel(Wake::default());
+        let connection = Connection::mock(ConnectionState::Open, receiver, Some(tx));
+        let mut schedule = scheduled_command(&"X".repeat(1000));
+        schedule.start(Instant::now(), &connection, &app);
+        let schedule = Arc::new(Mutex::new(schedule));
+        let running = schedule.clone();
+        let mut port = Port {
+            close_on_idle: true,
+            writes: [Ok(300), Err(ErrorKind::TimedOut.into())].into(),
+            on_output_check: Some(Box::new(move |sent| {
+                if sent == 300 {
+                    running.lock().unwrap().stop();
+                }
+            })),
+            ..Default::default()
+        };
+        let control = port.stop.clone();
+        assert_eq!(
+            communicate(
+                &mut port,
+                &requests,
+                &events,
+                &mut None,
+                &control,
+                512,
+                OUTPUT_STALL_TIMEOUT
+            ),
+            None
+        );
+        assert_eq!(port.tx.len(), 300);
+        let mut terminal = Terminal {
+            connection,
+            schedule: std::mem::take(&mut *schedule.lock().unwrap()),
+            ..Default::default()
+        };
+        if restart {
+            terminal
+                .schedule
+                .start(Instant::now(), &terminal.connection, &app);
+        }
+        terminal.handle_background_events(&app);
+        assert_eq!(terminal.schedule.is_running(), restart);
+        let errors: Vec<_> = notices.try_iter().filter(|n| n.is_error).collect();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].text.contains("300/1000"));
+        assert!(errors[0]
+            .text
+            .contains(&tr!(schedule.previous_failed, reason = tr!(serial.stalled))));
+        if restart {
+            terminal
+                .schedule
+                .tick(Instant::now(), &terminal.connection, &app);
+            assert_eq!(requests.try_recv().unwrap().bytes.len(), 1000);
+        }
+    }
+}
+
+#[test]
+fn stopped_run_reports_drain_timeout_once() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (tx, requests) = flume::bounded(2);
+    let (events, receiver) = event_channel(Wake::default());
+    let mut terminal = Terminal {
+        connection: Connection::mock(ConnectionState::Open, receiver, Some(tx)),
+        schedule: scheduled_command("AUTO"),
+        ..Default::default()
+    };
+    terminal
+        .schedule
+        .start(Instant::now(), &terminal.connection, &app);
+    let mut port = Port {
+        queued: std::cell::RefCell::new([0, 2].into()),
+        close_on_idle: true,
+        ..Default::default()
+    };
+    let control = port.stop.clone();
+    assert_eq!(
+        communicate(
+            &mut port,
+            &requests,
+            &events,
+            &mut None,
+            &control,
+            4,
+            Duration::ZERO
+        ),
+        None
+    );
+    terminal.schedule.stop();
+    for _ in 0..2 {
+        terminal.handle_background_events(&app);
+    }
+    let error = notices.try_recv().unwrap();
+    assert!(error.is_error);
+    assert!(error.text.contains("4/4"));
+    assert!(error.text.contains(&tr!(serial.drain_timeout, queued = 2)));
+    assert!(notices.is_empty());
+    assert!(!terminal.schedule.awaiting_result());
+}
+
+impl SendRequest {
+    pub(in crate::modules::terminal) fn start_write(&self, at: Instant) {
+        assert!(self.state.prepare_write(true, at));
+    }
+}

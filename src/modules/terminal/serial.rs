@@ -36,10 +36,33 @@ mod tests;
 pub(super) use tests::open_device;
 
 #[derive(Default)]
+enum WriteStart {
+    #[default]
+    Queued,
+    Cancelled,
+    Writing(Instant),
+}
+
+#[derive(Default)]
 struct SendState {
     accepted: AtomicUsize,
-    cancelled: AtomicBool,
+    start: Mutex<WriteStart>,
     control: Weak<Control>,
+}
+
+impl SendState {
+    // Serialize stop with the first driver write, never holding the lock across I/O.
+    fn prepare_write(&self, writable: bool, now: Instant) -> bool {
+        let mut start = self.start.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*start, WriteStart::Cancelled) {
+            return false;
+        }
+        if writable {
+            // An interrupted first write with no bytes accepted can be retried.
+            *start = WriteStart::Writing(now);
+        }
+        true
+    }
 }
 
 #[derive(Clone, Default)]
@@ -50,11 +73,25 @@ impl SendProgress {
         self.0.accepted.load(Ordering::Relaxed)
     }
 
-    pub(super) fn cancel_if_unstarted(&self) {
-        self.0.cancelled.store(true, Ordering::Release);
+    pub(super) fn started_at(&self) -> Option<Instant> {
+        match *self.0.start.lock().unwrap_or_else(|e| e.into_inner()) {
+            WriteStart::Writing(at) => Some(at),
+            _ => None,
+        }
+    }
+
+    pub(super) fn cancel_if_unstarted(&self) -> bool {
+        {
+            let mut start = self.0.start.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*start, WriteStart::Writing(_)) {
+                return false;
+            }
+            *start = WriteStart::Cancelled;
+        }
         if let Some(control) = self.0.control.upgrade() {
             control.signal.notify();
         }
+        true
     }
 }
 
@@ -789,7 +826,12 @@ fn communicate(
             };
             // Stop can arrive after dequeue or while waiting for driver capacity.
             // Once any byte is accepted, finish the frame to preserve its boundaries.
-            if write.offset == 0 && write.state.cancelled.load(Ordering::Acquire) {
+            if write.offset == 0
+                && matches!(write.origin, SendOrigin::Scheduled(_))
+                && !write
+                    .state
+                    .prepare_write(queued < output_window, Instant::now())
+            {
                 pending = None;
                 // A restarted run may be waiting for queue space with no timer due.
                 events.wake.now();

@@ -58,15 +58,25 @@ impl ActiveTask {
 }
 
 struct InFlight {
+    run_id: u64,
     task_index: usize,
     progress: SendProgress,
     total: usize,
 }
 
+impl InFlight {
+    fn interrupted(&self) -> String {
+        tr!(
+            schedule.interrupted,
+            accepted = self.progress.accepted(),
+            total = self.total
+        )
+    }
+}
+
 struct ActiveRun {
     run_id: u64,
     tasks: Vec<ActiveTask>,
-    in_flight: Option<InFlight>,
     queued: VecDeque<usize>,
 }
 
@@ -95,6 +105,8 @@ pub(super) struct Schedule {
     next_run_id: u64,
     focus_item: Option<u64>,
     active: Option<ActiveRun>,
+    // A stopped run may still own the single write until the worker confirms its result.
+    in_flight: Option<InFlight>,
 }
 
 impl Default for Schedule {
@@ -106,6 +118,7 @@ impl Default for Schedule {
             next_run_id: 1,
             focus_item: None,
             active: None,
+            in_flight: None,
         }
     }
 }
@@ -113,6 +126,10 @@ impl Default for Schedule {
 impl Schedule {
     pub(super) fn is_running(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(super) fn awaiting_result(&self) -> bool {
+        self.in_flight.is_some()
     }
 
     pub(super) fn request_focus_first(&mut self) {
@@ -224,16 +241,24 @@ impl Schedule {
         self.active = Some(ActiveRun {
             run_id,
             tasks,
-            in_flight: None,
             queued: VecDeque::new(),
         });
         self.tick(now, connection, notices)
     }
 
     pub(super) fn stop(&mut self) {
-        if let Some(in_flight) = self.active.take().and_then(|run| run.in_flight) {
-            in_flight.progress.cancel_if_unstarted();
+        self.active = None;
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|write| write.progress.cancel_if_unstarted())
+        {
+            self.in_flight = None;
         }
+    }
+
+    fn take_write(&mut self, run_id: u64) -> Option<InFlight> {
+        self.in_flight.take_if(|write| write.run_id == run_id)
     }
 
     pub(super) fn tick(
@@ -242,85 +267,60 @@ impl Schedule {
         connection: &Connection,
         notices: &Notices,
     ) -> Option<Duration> {
-        self.active.as_ref()?;
+        let run = self.active.as_mut()?;
         if connection.send_unavailable().is_some() {
             return None;
         }
         let mut due = Vec::new();
-        {
-            let run = self.active.as_ref().expect("active run checked");
-            for (index, task) in run.tasks.iter().enumerate() {
-                if let Some(when) = task.ready_at().filter(|&when| when <= now) {
-                    due.push((when, index));
-                }
+        for (index, task) in run.tasks.iter().enumerate() {
+            if let Some(when) = task.ready_at().filter(|&when| when <= now) {
+                due.push((when, index));
             }
         }
         due.sort_by_key(|&(when, index)| (when, index));
-        {
-            let run = self.active.as_mut().expect("active run checked");
-            for (_, index) in due {
-                run.tasks[index].queued_or_inflight = true;
-                run.queued.push_back(index);
-            }
+        for (_, index) in due {
+            run.tasks[index].queued_or_inflight = true;
+            run.queued.push_back(index);
         }
-        let fatal = {
-            let run = self.active.as_mut().expect("active run checked");
-            if run.in_flight.is_none() {
-                if let Some(task_index) = run.queued.pop_front() {
-                    let bytes = run.tasks[task_index].bytes.clone();
-                    let total = bytes.len();
-                    match connection.try_send(bytes, SendOrigin::Scheduled(run.run_id)) {
-                        Ok(progress) => {
-                            run.in_flight = Some(InFlight {
-                                task_index,
-                                progress,
-                                total,
-                            });
-                            None
-                        }
-                        Err(SendError::QueueFull) => {
-                            run.queued.push_front(task_index);
-                            None
-                        }
-                        Err(SendError::Unavailable(reason)) => Some(reason),
+
+        if self.in_flight.is_none() {
+            if let Some(&task_index) = run.queued.front() {
+                let bytes = &run.tasks[task_index].bytes;
+                match connection.try_send(bytes.clone(), SendOrigin::Scheduled(run.run_id)) {
+                    Ok(progress) => {
+                        run.queued.pop_front();
+                        self.in_flight = Some(InFlight {
+                            run_id: run.run_id,
+                            task_index,
+                            progress,
+                            total: bytes.len(),
+                        });
                     }
-                } else {
-                    None
+                    Err(SendError::QueueFull) => {}
+                    Err(SendError::Unavailable(reason)) => {
+                        self.active = None;
+                        notices.error(tr!(schedule.stopped, reason = reason));
+                        return None;
+                    }
                 }
-            } else {
-                None
             }
-        };
-        if let Some(reason) = fatal {
-            self.active = None;
-            notices.error(tr!(schedule.stopped, reason = reason));
-            return None;
         }
-        self.active
-            .as_ref()
-            .and_then(ActiveRun::next_due)
-            .map(|due| due.saturating_duration_since(now))
+        run.next_due().map(|due| due.saturating_duration_since(now))
     }
 
     pub(super) fn record_drained(&mut self, run_id: u64, now: Instant, notices: &Notices) {
-        let Some(run) = self.active.as_mut() else {
+        let Some(write) = self.take_write(run_id) else {
             return;
         };
-        if run.run_id != run_id {
+        let Some(run) = self.active.as_mut().filter(|run| run.run_id == run_id) else {
             return;
-        }
-        if let Some(in_flight) = run.in_flight.take() {
-            let task = &mut run.tasks[in_flight.task_index];
-            task.sent_count += 1;
-            task.queued_or_inflight = false;
-            if !task.finished() {
-                let next = task.next_due + task.interval;
-                task.next_due = if next > now {
-                    next
-                } else {
-                    now + task.interval
-                };
-            }
+        };
+        let task = &mut run.tasks[write.task_index];
+        task.sent_count += 1;
+        task.queued_or_inflight = false;
+        if !task.finished() {
+            // Queue time does not count toward the interval. Never catch up missed periods.
+            task.next_due = write.progress.started_at().unwrap_or(now) + task.interval;
         }
         if run.tasks.iter().all(ActiveTask::finished) {
             let total = run.total_sent();
@@ -330,43 +330,26 @@ impl Schedule {
     }
 
     pub(super) fn on_send_failed(&mut self, run_id: u64, error: String, notices: &Notices) {
-        let Some(run) = self.active.as_ref() else {
+        let Some(write) = self.take_write(run_id) else {
             return;
         };
-        if run.run_id != run_id {
-            return;
-        }
-        let mut run = self.active.take().expect("active run checked");
-        let message = match run.in_flight.take() {
-            Some(in_flight) => format!(
-                "{}\n{}",
-                tr!(schedule.stopped, reason = error),
-                tr!(
-                    schedule.interrupted,
-                    accepted = in_flight.progress.accepted(),
-                    total = in_flight.total
-                )
-            ),
-            None => tr!(schedule.stopped, reason = error),
+        let reason = if self.active.take_if(|run| run.run_id == run_id).is_some() {
+            tr!(schedule.stopped, reason = error)
+        } else {
+            tr!(schedule.previous_failed, reason = error)
         };
-        notices.error(message);
+        notices.error(format!("{reason}\n{}", write.interrupted()));
     }
 
     pub(super) fn on_connection_closed(&mut self, unexpected: bool, notices: &Notices) {
-        let Some(mut run) = self.active.take() else {
-            return;
-        };
-        if let Some(in_flight) = run.in_flight.take() {
+        let was_running = self.active.take().is_some();
+        if let Some(write) = self.in_flight.take() {
             notices.error(format!(
                 "{}\n{}",
                 tr!(schedule.disconnected),
-                tr!(
-                    schedule.interrupted,
-                    accepted = in_flight.progress.accepted(),
-                    total = in_flight.total
-                )
+                write.interrupted()
             ));
-        } else if unexpected {
+        } else if was_running && unexpected {
             notices.error(tr!(schedule.disconnected));
         }
     }
@@ -898,6 +881,101 @@ mod tests {
     }
 
     #[test]
+    fn queued_command_keeps_minimum_interval() {
+        let (app, _notices) = crate::core::events::record_notices();
+        let (tx, requests) = flume::bounded(2);
+        let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+        let mut sched = Schedule::default();
+        sched.set_items(vec![
+            item(1, DisplayMode::Ascii, "A", "1000"),
+            item(2, DisplayMode::Ascii, "B", "100"),
+        ]);
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        sched.start(t0, &conn, &app);
+        let id = sched.active_run_id().unwrap();
+        assert_eq!(requests.try_recv().unwrap().bytes, b"A");
+        sched.record_drained(id, at(90), &app);
+        sched.tick(at(90), &conn, &app);
+        let b = requests.try_recv().unwrap();
+        assert_eq!(b.bytes, b"B");
+        b.start_write(at(90));
+        sched.record_drained(id, at(92), &app);
+        sched.tick(at(100), &conn, &app);
+        assert!(requests.is_empty());
+        sched.tick(at(189), &conn, &app);
+        assert!(requests.is_empty());
+        sched.tick(at(190), &conn, &app);
+        assert_eq!(requests.try_recv().unwrap().bytes, b"B");
+    }
+
+    #[test]
+    fn driver_delay_does_not_count_toward_next_period() {
+        let (app, _notices) = crate::core::events::record_notices();
+        let (tx, requests) = flume::bounded(2);
+        let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+        let mut sched = Schedule::default();
+        sched.set_items(vec![item(1, DisplayMode::Ascii, "X", "100")]);
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        sched.start(t0, &conn, &app);
+        let id = sched.active_run_id().unwrap();
+        requests.try_recv().unwrap().start_write(at(85));
+        sched.record_drained(id, at(92), &app);
+        assert_eq!(
+            sched.tick(at(100), &conn, &app),
+            Some(Duration::from_millis(85))
+        );
+        assert!(requests.is_empty());
+        sched.tick(at(185), &conn, &app);
+        requests.try_recv().unwrap().start_write(at(185));
+        sched.record_drained(id, at(450), &app);
+        sched.tick(at(450), &conn, &app);
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn stopped_write_finishes_once_and_cannot_update_the_next_run() {
+        for disconnect in [false, true] {
+            let (app, notices) = crate::core::events::record_notices();
+            let (tx, requests) = flume::bounded(2);
+            let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+            let mut sched = Schedule::default();
+            sched.set_items(vec![item(1, DisplayMode::Ascii, "old", "100")]);
+            let now = Instant::now();
+            sched.start(now, &conn, &app);
+            let old = sched.active_run_id().unwrap();
+            requests.try_recv().unwrap().start_write(now);
+            sched.stop();
+            sched.stop();
+            assert!(sched.awaiting_result());
+            if disconnect {
+                sched.on_connection_closed(true, &app);
+                assert!(notices
+                    .try_recv()
+                    .unwrap()
+                    .text
+                    .contains(tr!(schedule.disconnected)));
+            }
+            sched.set_items(vec![item(2, DisplayMode::Ascii, "new", "100")]);
+            sched.start(now, &conn, &app);
+            let new = sched.active_run_id().unwrap();
+            if !disconnect {
+                assert!(requests.is_empty());
+                sched.record_drained(old, now, &app);
+                sched.tick(now, &conn, &app);
+            }
+            assert_eq!(requests.try_recv().unwrap().bytes, b"new");
+            sched.on_send_failed(old, "late".into(), &app);
+            sched.record_drained(old, now, &app);
+            assert_eq!(sched.active_run_id(), Some(new));
+            assert!(sched.awaiting_result());
+            assert_eq!(sched.active.as_ref().unwrap().total_sent(), 0);
+            assert!(notices.is_empty());
+        }
+    }
+
+    #[test]
     fn independent_intervals_wait_for_drain_and_stop_after_cycle_limit() {
         let (app, notices) = crate::core::events::record_notices();
         let (bg_tx, requests) = flume::bounded(2);
@@ -918,6 +996,7 @@ mod tests {
 
         // First due item is dispatched immediately; second stays queued until drain.
         let req1 = requests.try_recv().unwrap();
+        req1.start_write(t0);
         assert_eq!(req1.bytes, b"PING\r\n");
         assert!(requests.try_recv().is_err());
 
@@ -936,6 +1015,7 @@ mod tests {
         assert_eq!(sched.active.as_ref().unwrap().tasks[0].sent_count, 1);
         sched.tick(t1, &conn, &app);
         let req2 = requests.try_recv().unwrap();
+        req2.start_write(t1);
         assert_eq!(req2.bytes, [0x01, 0x03, 0x0D, 0x0A]);
 
         // Drain B -> neither task due yet until t0 + 100ms.
@@ -954,8 +1034,10 @@ mod tests {
         assert_eq!(sched.active.as_ref().unwrap().tasks[0].sent_count, 2);
         assert!(sched.is_running());
 
-        // At t0 + 250ms, B sends its 2nd cycle and draining finishes the run.
-        let t4 = t0 + Duration::from_millis(250);
+        // B's interval starts at its actual first write, 30ms after A.
+        sched.tick(t0 + Duration::from_millis(250), &conn, &app);
+        assert!(requests.is_empty());
+        let t4 = t1 + Duration::from_millis(250);
         sched.tick(t4, &conn, &app);
         assert_eq!(requests.try_recv().unwrap().bytes, [0x01, 0x03, 0x0D, 0x0A]);
         sched.record_drained(run_id, t4 + Duration::from_millis(5), &app);

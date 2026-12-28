@@ -5,6 +5,7 @@ use super::{
 use crate::theme::{data_font, line, muted, COMPACT_GAP, DATA_ROW_GAP, SCROLL_INSET};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Layout, Rect, Response, Sense, TextStyle, Ui, UiBuilder};
+use std::ops::Range;
 
 mod draft;
 #[cfg(test)]
@@ -462,18 +463,22 @@ impl<K: Ord> DataView<K> {
         key: impl Fn(&T) -> K,
         line: impl Fn(&'a T) -> (&'a str, bool),
     ) {
-        self.show_keyed_highlighted(ui, t, rows, auto_scroll, key, |row, _| line(row));
+        self.show_keyed_highlighted(ui, t, rows, auto_scroll, key, (line, |_, _, _| {}));
     }
 
-    pub fn show_keyed_highlighted<'a, T>(
+    pub fn show_keyed_highlighted<'a, T, L, H>(
         &mut self,
         ui: &mut Ui,
         t: &ThemeConfig,
         rows: &'a [T],
         auto_scroll: bool,
         key: impl Fn(&T) -> K,
-        line: impl Fn(&'a T, &mut Vec<std::ops::Range<usize>>) -> (&'a str, bool),
-    ) {
+        render: (L, H),
+    ) where
+        L: Fn(&'a T) -> (&'a str, bool),
+        H: FnMut(&'a T, Range<usize>, &mut Vec<Range<usize>>),
+    {
+        let (line, mut highlight) = render;
         let area = ui.available_rect_before_wrap();
         let scroll_id = ui.make_persistent_id(egui::IdSalt::new(self.id));
         if std::mem::take(&mut self.reset_scroll) {
@@ -517,7 +522,7 @@ impl<K: Ord> DataView<K> {
             let mut ranges = Vec::new();
             for row in &rows[visible] {
                 ranges.clear();
-                let (text, highlighted) = line(row, &mut ranges);
+                let (text, highlighted) = line(row);
                 if text.is_empty() {
                     ui.allocate_exact_size(egui::vec2(2., row_h), egui::Sense::hover());
                 } else {
@@ -528,6 +533,7 @@ impl<K: Ord> DataView<K> {
                     } else {
                         (0., 0..text.len(), 0.)
                     };
+                    highlight(row, span.clone(), &mut ranges);
                     let job = highlighted_job(text, span, &ranges, font, color, t, row_h);
                     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                     if width > 0. {

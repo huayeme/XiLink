@@ -112,14 +112,14 @@ impl Terminal {
         self.connection.idle()
     }
 
-    pub fn title_tools(&self) -> [TitleTool<'static>; 2] {
+    pub fn title_tools(&mut self, prefs: SerialPreferences) -> [TitleTool<'static>; 2] {
         let filter_open = self.active_tool == Some(RightTool::Filter);
         let schedule_open = self.active_tool == Some(RightTool::Schedule);
         [
             TitleTool {
                 icon: Icon::Filter,
                 label: tr!(filter.title),
-                badge: !filter_open && self.records.has_active_filter(),
+                badge: !filter_open && self.records.has_active_filter(prefs),
                 active: filter_open,
             },
             TitleTool {
@@ -368,7 +368,9 @@ impl Terminal {
         self.schedule.stop();
         self.connection.shutdown();
         self.handle_background_events(app_tx);
-        if self.connection.state() != ConnectionState::Closed && self.draft.send_pending() {
+        if self.connection.state() != ConnectionState::Closed
+            && (self.draft.send_pending() || self.schedule.awaiting_result())
+        {
             tracing::warn!(target: "serial", "{}", tr!(serial.undrained_exit));
         }
     }

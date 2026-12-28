@@ -1155,7 +1155,8 @@ fn multi_rule_filter_matches_body_only_and_supports_hex_and_regex() {
     let first = t.records.lines()[0].clone();
     t.records
         .filter_mut()
-        .collect_highlights(&first, DisplayMode::Hex, &mut ranges);
+        .highlighter(DisplayMode::Hex)
+        .collect(&first, 0..first.text().len(), &mut ranges);
     assert_eq!(ranges, vec![4..9]);
 }
 
@@ -1201,8 +1202,8 @@ fn filter_works_while_paused_copies_only_matches_and_tracks_drawer_badge() {
             &Default::default(),
         );
     });
-    assert!(t.title_tools()[0].active);
-    assert!(!t.title_tools()[0].badge);
+    assert!(t.title_tools(prefs)[0].active);
+    assert!(!t.title_tools(prefs)[0].badge);
     // Filter starts empty until the user clicks "Add rule".
     assert!(screen.node(tr!(filter.include)).is_none());
     assert!(screen.node(tr!(filter.add_rule)).is_some());
@@ -1263,8 +1264,8 @@ fn filter_works_while_paused_copies_only_matches_and_tracks_drawer_badge() {
 
     // Closing filter drawer while a rule is active turns on the title bar badge.
     t.toggle_title_tool(0);
-    assert!(!t.title_tools()[0].active);
-    assert!(t.title_tools()[0].badge);
+    assert!(!t.title_tools(prefs)[0].active);
+    assert!(t.title_tools(prefs)[0].badge);
 
     // Copy action copies only filtered rows.
     screen.frame(vec![], |ui| {
@@ -1437,8 +1438,8 @@ fn filter_panel_edits_update_records_and_header_in_the_same_frame() {
     let collapse = screen.click(tr!(filter.collapse));
     step(&mut screen, &mut t, vec![collapse]);
     assert!(screen.node(tr!(filter.collapse)).is_none());
-    assert!(!t.title_tools()[0].active);
-    assert!(t.title_tools()[0].badge);
+    assert!(!t.title_tools(prefs)[0].active);
+    assert!(t.title_tools(prefs)[0].badge);
 }
 
 #[test]
@@ -1476,8 +1477,8 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     // Open schedule drawer via title tool index 1.
     t.toggle_title_tool(1);
     step(&mut screen, &mut t, vec![]);
-    assert!(t.title_tools()[1].active);
-    assert!(!t.title_tools()[1].badge);
+    assert!(t.title_tools(Default::default())[1].active);
+    assert!(!t.title_tools(Default::default())[1].badge);
     assert!(screen.node(tr!(schedule.add_item)).is_some());
 
     // Add an item, toggle UTF-8 -> HEX, then remove it.
@@ -1525,8 +1526,8 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     let run_id = t.schedule.active_run_id().unwrap();
 
     t.toggle_title_tool(1);
-    assert!(!t.title_tools()[1].active);
-    assert!(t.title_tools()[1].badge);
+    assert!(!t.title_tools(Default::default())[1].active);
+    assert!(t.title_tools(Default::default())[1].badge);
 
     // Manual send works alongside scheduled run without corrupting scheduled state.
     t.draft.replace_draft("MANUAL".into());
@@ -1551,7 +1552,7 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     events.control(BackgroundEvent::Closed(None));
     step(&mut screen, &mut t, vec![]);
     assert!(!t.schedule.is_running());
-    assert!(!t.title_tools()[1].badge);
+    assert!(!t.title_tools(Default::default())[1].badge);
     assert!(notices
         .try_iter()
         .any(|n| n.is_error && n.text.contains(tr!(schedule.disconnected))));
@@ -1559,4 +1560,110 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     events.control(BackgroundEvent::Opened("COM3".into()));
     step(&mut screen, &mut t, vec![]);
     assert!(!t.schedule.is_running());
+}
+
+#[test]
+fn filter_badge_requires_an_effective_rule() {
+    use super::records::filter::{FilterCombine, FilterRule};
+    let mut t = Terminal::default();
+    for (mode, query, regex, expected) in [
+        (DisplayMode::Ascii, "[", true, false),
+        (DisplayMode::Hex, "  ", false, false),
+        (DisplayMode::Ascii, "A", false, true),
+        (DisplayMode::Ascii, "", false, false),
+    ] {
+        let prefs = SerialPreferences {
+            receive_format: mode,
+            ..Default::default()
+        };
+        t.records.filter_mut().set_rules(vec![FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: query.into(),
+        }]);
+        t.records
+            .filter_mut()
+            .set_options(FilterCombine::Any, false, regex, true);
+        t.records.refresh_rx_display(prefs);
+        assert_eq!(t.records.filter_mut().is_filtering(mode), expected);
+        assert_eq!(t.title_tools(prefs)[0].badge, expected);
+    }
+    let ascii = SerialPreferences {
+        receive_format: DisplayMode::Ascii,
+        ..Default::default()
+    };
+    let hex = SerialPreferences {
+        receive_format: DisplayMode::Hex,
+        ..ascii
+    };
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "  ".into(),
+    }]);
+    t.records.set_paused(true, ascii);
+    assert!(t.title_tools(hex)[0].badge);
+    t.records.set_paused(false, hex);
+    assert!(!t.title_tools(hex)[0].badge);
+    t.records.filter_mut().set_rules(vec![
+        FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: "[".into(),
+        },
+        FilterRule {
+            id: 2,
+            enabled: true,
+            exclude: false,
+            query: "B".into(),
+        },
+    ]);
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::Any, false, true, true);
+    assert!(t.title_tools(ascii)[0].badge);
+}
+
+#[test]
+fn dense_highlights_are_bounded_on_a_long_record() {
+    use super::records::filter::FilterRule;
+    let mut t = Terminal::default();
+    let now = Local::now();
+    for _ in 0..1024 {
+        t.records
+            .record(CaptureDirection::Rx, now, vec![b'A'; 1024], None);
+    }
+    let prefs = SerialPreferences {
+        receive_format: DisplayMode::Ascii,
+        show_timestamp: false,
+        ..Default::default()
+    };
+    t.records.refresh_rx_display(prefs);
+    let line = t.records.lines()[0].clone();
+    assert_eq!(line.body().len(), 1 << 20);
+    for count in [1, 64] {
+        t.records.filter_mut().set_rules(
+            (0..count)
+                .map(|id| FilterRule {
+                    id,
+                    enabled: true,
+                    exclude: false,
+                    query: "A".into(),
+                })
+                .collect(),
+        );
+        assert_eq!(t.records.visible_texts(prefs)[0].len(), 1 << 20);
+        let mut ranges = Vec::new();
+        let mut highlighter = t.records.filter_mut().highlighter(DisplayMode::Ascii);
+        for start in [0, 500_000, (1 << 20) - 120] {
+            ranges.clear();
+            let span = start..start + 120;
+            highlighter.collect(&line, span.clone(), &mut ranges);
+            assert_eq!(ranges.as_slice(), std::slice::from_ref(&span));
+            assert!(ranges.capacity() <= 8, "capacity {}", ranges.capacity());
+        }
+    }
 }
