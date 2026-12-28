@@ -112,6 +112,7 @@
     "resumed": "已继续显示",
     "omitted": "界面繁忙时已省略收发记录 · 接收 {rx} · 发送 {tx}",
     "omitted_bytes": "接收 {rx} B · 发送 {tx} B",
+    "history_limit": "已达历史上限，早期记录未显示。仅复制当前显示的记录。",
     "paused": "已暂停显示",
     "paused_hint": "点击继续显示，查看最新数据",
     "waiting_connection": "等待打开串口",

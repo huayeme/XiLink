@@ -55,6 +55,8 @@ pub(super) struct Records {
     omitted_rx_bytes: u64,
     omitted_tx_bytes: u64,
     rx_buffer: RingBuffer<Packet>,
+    packets_evicted: bool,
+    display_limited: bool,
     rx_dirty: bool,
     cached_rx_lines: Vec<LogLine>,
     log_cache: LogCache,
@@ -73,6 +75,8 @@ impl Default for Records {
             omitted_rx_bytes: 0,
             omitted_tx_bytes: 0,
             rx_buffer: RingBuffer::new(HISTORY_PACKETS),
+            packets_evicted: false,
+            display_limited: false,
             rx_dirty: false,
             cached_rx_lines: Vec::new(),
             log_cache: LogCache::default(),
@@ -139,8 +143,14 @@ impl Records {
         } else {
             self.rx_bytes += bytes.len() as u64;
         }
-        self.rx_buffer
-            .push(Packet::fragment(time, bytes, sent, transfer));
+        self.push_packet(Packet::fragment(time, bytes, sent, transfer));
+    }
+
+    fn push_packet(&mut self, packet: Packet) {
+        let evicted = self.rx_buffer.push(packet);
+        if evicted.as_ref().is_some_and(Packet::has_data) {
+            self.packets_evicted = true;
+        }
         self.rx_dirty = true;
     }
 
@@ -150,18 +160,15 @@ impl Records {
         self.omitted_rx_bytes += rx_bytes;
         self.omitted_tx_bytes += tx_bytes;
         if rx_bytes != 0 {
-            self.rx_buffer.push(Packet::RxGap);
-            self.rx_dirty = true;
+            self.push_packet(Packet::RxGap);
         }
         if tx_bytes != 0 {
-            self.rx_buffer.push(Packet::TxGap);
-            self.rx_dirty = true;
+            self.push_packet(Packet::TxGap);
         }
     }
 
     pub(super) fn end_session(&mut self) {
-        self.rx_buffer.push(Packet::SessionBoundary);
-        self.rx_dirty = true;
+        self.push_packet(Packet::SessionBoundary);
     }
 
     fn rebuild_rx_cache(&mut self, prefs: SerialPreferences) {
@@ -173,6 +180,8 @@ impl Records {
             prefs.receive_format,
             prefs.show_timestamp,
         );
+        // The notice belongs to the snapshot available to copy, even while paused.
+        self.display_limited = self.packets_evicted || self.log_cache.rows_clipped();
         // A resume can replace the rows between the toolbar and the data view.
         // Publish the new rows and their matching indices together.
         self.refresh_filtered(prefs.receive_format);
@@ -224,6 +233,8 @@ impl Records {
 
     pub(super) fn clear_records(&mut self) {
         self.rx_buffer.clear();
+        self.packets_evicted = false;
+        self.display_limited = false;
         self.cached_rx_lines.clear();
         self.log_cache = LogCache::default();
         self.last_rx_refresh = None;
@@ -394,6 +405,9 @@ impl Records {
                 });
             }
         });
+        if self.display_limited {
+            controls::label(ui, controls::notice(t, tr!(records.history_limit)));
+        }
         if self.omitted_rx_bytes != 0 || self.omitted_tx_bytes != 0 {
             let notice = controls::label(
                 ui,

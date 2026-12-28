@@ -30,11 +30,14 @@ impl<T> RingBuffer<T> {
         }
     }
 
-    pub fn push(&mut self, item: T) {
-        if self.buffer.len() >= self.capacity {
-            self.buffer.pop_front();
-        }
+    pub fn push(&mut self, item: T) -> Option<T> {
+        let evicted = if self.buffer.len() == self.capacity {
+            self.buffer.pop_front()
+        } else {
+            None
+        };
         self.buffer.push_back(item);
+        evicted
     }
 
     pub fn is_empty(&self) -> bool {

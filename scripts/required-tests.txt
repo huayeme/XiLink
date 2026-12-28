@@ -33,3 +33,4 @@ controls::data::tests::large_mixed_draft_preserves_text_and_accessibility_nodes
 core::capture::tests::stalled_capture_queue_stops_once_without_blocking_or_publishing_a_complete_file
 core::config::store::tests::slow_and_fast_subscribers_observe_the_same_latest_state_independently
 core::update::tests::successful_no_update_replaces_a_downloaded_offer_even_after_restart
+modules::terminal::tests::interactions::history_limit_notice_tracks_the_rows_available_to_copy

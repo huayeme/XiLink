@@ -372,6 +372,64 @@ fn copy_preserves_long_lines_and_real_line_breaks() {
 }
 
 #[test]
+fn history_limit_notice_tracks_the_rows_available_to_copy() {
+    let mut screen = TestUi::new();
+    let (app, _notices) = crate::core::events::record_notices();
+    let theme = ThemeConfig::default();
+    let mut records = Records::default();
+    let now = Local::now();
+    let mut frame = |records: &mut Records, mode, tool: Option<&str>, limited| {
+        let mut prefs = SerialPreferences {
+            receive_format: mode,
+            ..Default::default()
+        };
+        records.refresh_rx_display(prefs);
+        let input = tool.map(|name| screen.click(name)).into_iter().collect();
+        let output = screen.frame(input, |ui| {
+            theme.apply(ui);
+            records.show(true, ui, &theme, &app, &mut prefs);
+        });
+        assert_eq!(screen.node(tr!(records.history_limit)).is_some(), limited);
+        output
+    };
+    let text = DisplayMode::Ascii;
+    for batch in 0..220 {
+        let data: String = (0..100).map(|i| format!("{}\n", batch * 100 + i)).collect();
+        records.record(CaptureDirection::Rx, now, data.into_bytes(), None);
+        if batch == 199 {
+            frame(&mut records, text, None, false);
+        }
+    }
+    frame(&mut records, text, None, true);
+    let copied = frame(&mut records, text, Some(tr!(records.copy)), true);
+    assert!(copied
+        .iter()
+        .any(|cmd| matches!(cmd, OutputCommand::CopyText(s)
+        if s.lines().count() == 20_000 && s.starts_with("2000\n") && s.ends_with("\n21999"))));
+    assert_eq!(records.omitted(), (0, 0));
+    // HEX still has all the packets. Returning to text reapplies the row limit.
+    frame(&mut records, DisplayMode::Hex, None, false);
+    frame(&mut records, text, None, true);
+    frame(&mut records, text, Some(tr!(records.clear)), false);
+    // A single chunk can hit the row limit before chunks are combined.
+    records.record(CaptureDirection::Rx, now, vec![b'\n'; 20_001], None);
+    frame(&mut records, text, None, true);
+    frame(&mut records, text, Some(tr!(records.clear)), false);
+
+    // Evicting a session marker alone loses no data.
+    records.end_session();
+    for _ in 0..5000 {
+        records.record(CaptureDirection::Rx, now, vec![b'a'], None);
+    }
+    frame(&mut records, text, None, false);
+    records.end_session();
+    frame(&mut records, text, None, true);
+    assert_eq!(records.totals(), (5000, 0));
+    assert_eq!(records.omitted(), (0, 0));
+    frame(&mut records, text, Some(tr!(records.clear)), false);
+}
+
+#[test]
 fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
     let mut screen = TestUi::new();
     let (app, notices) = crate::core::events::record_notices();
@@ -1365,8 +1423,10 @@ fn resuming_filtered_display_uses_the_new_rows_on_the_first_frame() {
         };
         screen.frame(vec![], &mut draw);
         assert!(screen.node("hit-old").is_some());
+        assert!(screen.node(tr!(records.history_limit)).is_none());
         let resume = screen.click(tr!(records.resume));
         screen.frame(vec![resume], &mut draw);
+        assert!(screen.node(tr!(records.history_limit)).is_some());
         assert!(screen.node(expected).is_some());
         assert!(!records.paused());
         assert_eq!(records.lines().len(), if first == b"x" { 1 } else { 2 });
