@@ -40,6 +40,7 @@ enum WriteStart {
     #[default]
     Queued,
     Cancelled,
+    TimedOut,
     Writing(Instant),
 }
 
@@ -51,8 +52,9 @@ struct SendState {
 }
 
 impl SendState {
-    // Serialize stop with the first driver write, never holding the lock across I/O.
-    fn prepare_write(&self, writable: bool, now: Instant) -> bool {
+    // Stop, first write and timeout compete for the same queued request.
+    // Commit the outcome before publishing the event, without locking across I/O.
+    fn prepare_write(&self, writable: bool, now: Instant, stalled: bool) -> bool {
         let mut start = self.start.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*start, WriteStart::Cancelled) {
             return false;
@@ -60,6 +62,8 @@ impl SendState {
         if writable {
             // An interrupted first write with no bytes accepted can be retried.
             *start = WriteStart::Writing(now);
+        } else if stalled {
+            *start = WriteStart::TimedOut;
         }
         true
     }
@@ -83,7 +87,7 @@ impl SendProgress {
     pub(super) fn cancel_if_unstarted(&self) -> bool {
         {
             let mut start = self.0.start.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(*start, WriteStart::Writing(_)) {
+            if !matches!(*start, WriteStart::Queued) {
                 return false;
             }
             *start = WriteStart::Cancelled;
@@ -826,11 +830,13 @@ fn communicate(
             };
             // Stop can arrive after dequeue or while waiting for driver capacity.
             // Once any byte is accepted, finish the frame to preserve its boundaries.
+            let now = Instant::now();
+            let stalled = now.duration_since(write.progress) >= output_stall_timeout;
             if write.offset == 0
                 && matches!(write.origin, SendOrigin::Scheduled(_))
                 && !write
                     .state
-                    .prepare_write(queued < output_window, Instant::now())
+                    .prepare_write(queued < output_window, now, stalled)
             {
                 pending = None;
                 // A restarted run may be waiting for queue space with no timer due.
@@ -879,7 +885,7 @@ fn communicate(
                         ) => {}
                     Err(error) => return Some(tr!(serial.write_failed, error = error)),
                 }
-            } else if write.progress.elapsed() < output_stall_timeout {
+            } else if !stalled {
                 if let Some(error) = wait(port, Some(write.progress + output_stall_timeout)) {
                     return Some(error);
                 }

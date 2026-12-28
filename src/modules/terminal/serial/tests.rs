@@ -1102,6 +1102,58 @@ fn stopped_run_reports_partial_timeout_even_after_restart() {
 }
 
 #[test]
+fn stop_cannot_cancel_a_published_timeout_before_the_first_byte() {
+    for restart in [false, true] {
+        let (app, notices) = crate::core::events::record_notices();
+        let (tx, requests) = flume::bounded(2);
+        let (events, receiver) = event_channel(Wake::default());
+        let mut terminal = Terminal {
+            connection: Connection::mock(ConnectionState::Open, receiver, Some(tx)),
+            schedule: scheduled_command("AUTO"),
+            ..Default::default()
+        };
+        terminal
+            .schedule
+            .start(Instant::now(), &terminal.connection, &app);
+        let mut port = Port {
+            queued: std::cell::RefCell::new([8].into()),
+            close_on_idle: true,
+            ..Default::default()
+        };
+        let control = port.stop.clone();
+        assert_eq!(
+            communicate(
+                &mut port,
+                &requests,
+                &events,
+                &mut None,
+                &control,
+                4,
+                Duration::ZERO
+            ),
+            None
+        );
+        assert!(port.tx.is_empty());
+        // The worker has finished, but the UI has not consumed SendFailed yet.
+        terminal.schedule.stop();
+        terminal.schedule.stop();
+        if restart {
+            terminal
+                .schedule
+                .start(Instant::now(), &terminal.connection, &app);
+        }
+        terminal.handle_background_events(&app);
+        terminal.handle_background_events(&app);
+        let errors: Vec<_> = notices.try_iter().filter(|n| n.is_error).collect();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].text.contains("0/4"));
+        assert!(errors[0].text.contains(tr!(serial.stalled)));
+        assert_eq!(terminal.schedule.is_running(), restart);
+        assert!(!terminal.schedule.awaiting_result());
+    }
+}
+
+#[test]
 fn stopped_run_reports_drain_timeout_once() {
     let (app, notices) = crate::core::events::record_notices();
     let (tx, requests) = flume::bounded(2);
@@ -1146,6 +1198,6 @@ fn stopped_run_reports_drain_timeout_once() {
 
 impl SendRequest {
     pub(in crate::modules::terminal) fn start_write(&self, at: Instant) {
-        assert!(self.state.prepare_write(true, at));
+        assert!(self.state.prepare_write(true, at, false));
     }
 }

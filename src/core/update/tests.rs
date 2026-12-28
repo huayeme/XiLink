@@ -141,12 +141,13 @@ fn rejects_missing_corrupt_truncated_or_wrong_architecture_payloads() {
         archive("XiLink.exe", &[0; 400]),
         vec![0; 500],
     ] {
-        assert!(cache
-            .download(&release_for(&bytes), &bytes[..], |_| true)
-            .is_err());
+        let release = release_for(&bytes);
+        cache.remember(&release).unwrap();
+        assert!(cache.download(&release, &bytes[..], |_| true).is_err());
     }
     let bytes = archive("XiLink.exe", &image());
     let r = release_for(&bytes);
+    cache.remember(&r).unwrap();
     assert!(cache.download(&r, &bytes[..50], |_| true).is_err());
     assert!(cache.download(&r, &bytes[..], |_| false).is_err());
     assert!(!root.0.join(".xilink-update/package.zip").exists());
@@ -165,6 +166,7 @@ fn file_safety_unrecognized_cache_is_not_adopted_or_replaced() {
         let bytes = archive("XiLink.exe", &image());
         let r = release_for(&bytes);
         assert!(cache.download(&r, &bytes[..], |_| true).is_err());
+        assert!(cache.withdraw(&r).is_err());
         assert_eq!(root.snapshot(), before);
     }
 }
@@ -297,6 +299,66 @@ fn startup_retries_exactly_three_times_and_manual_check_is_single_shot() {
     assert_eq!(source.checks.load(Ordering::SeqCst), 5);
     assert!(u.retry.is_none());
     assert!(root.snapshot().is_empty());
+}
+
+#[test]
+fn successful_no_update_replaces_a_downloaded_offer_even_after_restart() {
+    struct Current;
+    impl Source for Current {
+        fn latest(&self) -> Result<Option<Release>> {
+            github::parse(
+                &serde_json::to_vec(&metadata(&format!("v{VERSION}"), b"")).unwrap(),
+                VERSION,
+            )
+        }
+        fn open(&self, _: &Release) -> Result<Box<dyn Read>> {
+            panic!("no update to download")
+        }
+    }
+    let root = TestDir::new();
+    let wake = Wake::default();
+    let (mut u, _) = fixture(&root, false);
+    drain(&mut u);
+    u.request(Action::Download, &wake);
+    drain(&mut u);
+    assert!(u.downloaded());
+    let old = u.release().unwrap().clone();
+    drop(u);
+
+    let (mut u, _) = fixture(&root, true);
+    drain(&mut u);
+    assert!(u.downloaded(), "offline checks preserve a verified package");
+    u.source = Some(Arc::new(Current));
+    u.request(Action::Check, &wake);
+    drain(&mut u);
+    assert!(u.release().is_none());
+    assert!(!u.downloaded());
+    assert!(u.problem().is_none() && u.blocker().is_none());
+    u.request(Action::Restart, &wake);
+    assert_eq!(u.phase(), Phase::Idle);
+    drop(u);
+
+    let (mut offline, _) = fixture(&root, true);
+    drain(&mut offline);
+    assert!(offline.release().is_none() && !offline.downloaded());
+    let cache = Cache::new(&root.0);
+    assert!(matches!(
+        cache.prepare(&old).unwrap(),
+        Output::InvalidPackage
+    ));
+    let bytes = archive("XiLink.exe", &image());
+    assert!(cache.download(&old, &bytes[..], |_| true).is_err());
+    assert!(cache.load().is_none());
+    // Re-offering the same version is allowed after a fresh positive check.
+    let (mut again, _) = fixture(&root, false);
+    drain(&mut again);
+    assert_eq!(again.release(), Some(&old));
+    assert!(again.downloaded());
+    let mut different = old.clone();
+    different.tag = "V999.11.0".into();
+    cache.remember(&different).unwrap();
+    cache.withdraw(&old).unwrap();
+    assert_eq!(cache.load().unwrap().0, different);
 }
 
 #[test]

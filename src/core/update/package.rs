@@ -27,6 +27,15 @@ fn receipt(bytes: &[u8], _: bool) -> io::Result<Vec<u8>> {
 #[derive(Clone)]
 pub(super) struct Cache(PathBuf);
 
+// Keep the original receipt format for live offers. A withdrawn receipt
+// still identifies our files, but cannot authorize an offline install.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(untagged)]
+enum Receipt {
+    Active(Release),
+    Withdrawn { withdrawn: Release },
+}
+
 impl Cache {
     pub(super) fn new(dir: &Path) -> Self {
         Self(dir.join(".xilink-update"))
@@ -49,6 +58,16 @@ impl Cache {
     }
 
     pub(super) fn remember(&self, release: &Release) -> io::Result<()> {
+        self.store(Receipt::Active(release.clone()))
+    }
+
+    pub(super) fn withdraw(&self, release: &Release) -> io::Result<()> {
+        self.store(Receipt::Withdrawn {
+            withdrawn: release.clone(),
+        })
+    }
+
+    fn store(&self, next: Receipt) -> io::Result<()> {
         if let Err(e) = fs::create_dir(&self.0) {
             if e.kind() != io::ErrorKind::AlreadyExists {
                 return Err(e);
@@ -57,7 +76,7 @@ impl Cache {
         let path = self.path(RECEIPT)?;
         // A familiar filename alone is not proof that we created it.
         // Establish ownership before writing into an existing portable folder.
-        let previous = self.read();
+        let previous = self.read_receipt();
         if previous.is_none()
             && (path.try_exists()?
                 || self.path(ARCHIVE)?.try_exists()?
@@ -65,17 +84,22 @@ impl Cache {
         {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        if previous.as_ref() == Some(release) {
+        if let Receipt::Withdrawn { withdrawn } = &next {
+            if !matches!(&previous, Some(Receipt::Active(old)) if old == withdrawn) {
+                return Ok(());
+            }
+        }
+        if previous.as_ref() == Some(&next) {
             return Ok(());
         }
-        let bytes = receipt(&serde_json::to_vec(release)?, true)?;
+        let bytes = receipt(&serde_json::to_vec(&next)?, true)?;
         let mut file = NamedTempFile::new_in(&self.0)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         if previous.is_some() {
             file.persist(path)?;
         } else if let Err(e) = file.persist_noclobber(&path) {
-            if self.read().as_ref() != Some(release) {
+            if self.read_receipt().as_ref() != Some(&next) {
                 return Err(e.error);
             }
         }
@@ -83,6 +107,13 @@ impl Cache {
     }
 
     fn read(&self) -> Option<Release> {
+        match self.read_receipt()? {
+            Receipt::Active(release) => Some(release),
+            Receipt::Withdrawn { .. } => None,
+        }
+    }
+
+    fn read_receipt(&self) -> Option<Receipt> {
         const MAX: u64 = 512 * 1024;
         let mut bytes = Vec::new();
         File::open(self.path(RECEIPT).ok()?)
@@ -93,14 +124,17 @@ impl Cache {
         if bytes.len() as u64 > MAX {
             return None;
         }
-        let release: Release = serde_json::from_slice(&receipt(&bytes, false).ok()?).ok()?;
+        let record: Receipt = serde_json::from_slice(&receipt(&bytes, false).ok()?).ok()?;
+        let release = match &record {
+            Receipt::Active(r) | Receipt::Withdrawn { withdrawn: r } => r,
+        };
         if !(1..=MAX_PACKAGE).contains(&release.size)
             || release.sha.len() != 64
             || github::newer(&release.tag, VERSION).is_err()
         {
             return None;
         }
-        Some(release)
+        Some(record)
     }
 
     pub(super) fn load(&self) -> Option<(Release, bool)> {
@@ -138,6 +172,9 @@ impl Cache {
     }
 
     fn verified(&self, release: &Release) -> Result<File> {
+        if self.read().as_ref() != Some(release) {
+            return Err(INVALID.into());
+        }
         let path = self.path(ARCHIVE).map_err(|_| INVALID)?;
         let mut options = File::options();
         options.read(true);
@@ -157,7 +194,11 @@ impl Cache {
         mut input: impl Read,
         mut report: impl FnMut(u8) -> bool,
     ) -> Result<()> {
-        self.remember(release).map_err(|_| WRITE)?;
+        match self.read_receipt() {
+            None => self.remember(release).map_err(|_| WRITE)?,
+            Some(Receipt::Active(current)) if current == *release => {}
+            _ => return Err(INVALID.into()),
+        }
         let target = self.path(ARCHIVE).map_err(|_| WRITE)?;
         let mut file = NamedTempFile::new_in(&self.0).map_err(|_| WRITE)?;
         let mut buf = [0; 64 * 1024];
@@ -186,6 +227,9 @@ impl Cache {
         verify(file.as_file_mut(), release)?;
         extract(file.as_file_mut(), &mut io::sink())?;
         file.as_file().sync_all().map_err(|_| WRITE)?;
+        if self.read().as_ref() != Some(release) {
+            return Err(INVALID.into());
+        }
         file.persist(target).map_err(|_| WRITE)?;
         Ok(())
     }

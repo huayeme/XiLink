@@ -204,18 +204,25 @@ impl Updates {
             .name("xilink-update".into())
             .spawn(move || {
                 let run = || -> Result<Output> {
+                    let mut release = release;
                     if restore {
-                        tx.send(Ok(Output::Restored(cache.load())))
+                        let cached = cache.load();
+                        release = cached.as_ref().map(|(release, _)| release.clone());
+                        tx.send(Ok(Output::Restored(cached)))
                             .map_err(|_| tr!(update.interrupted))?;
                         notify.now();
                     }
                     if action == Action::Check {
-                        let Some(latest) = source.latest()? else {
-                            return Ok(Output::Checked(None, true));
-                        };
+                        let latest = source.latest()?;
                         if stop.is_disconnected() {
                             return Err(tr!(update.interrupted).into());
                         }
+                        let Some(latest) = latest else {
+                            let saved = release
+                                .as_ref()
+                                .is_none_or(|old| cache.withdraw(old).is_ok());
+                            return Ok(Output::Checked(None, saved));
+                        };
                         let saved = cache.remember(&latest).is_ok();
                         let ready = cache.valid(&latest);
                         return Ok(Output::Checked(Some((latest, ready)), saved));
@@ -316,12 +323,10 @@ impl Updates {
     }
 
     fn accept(&mut self, offer: Option<(Release, bool)>) {
-        if let Some((release, ready)) = offer {
-            self.release = Some(release);
-            self.ready = ready;
-            self.next_probe = None;
-            self.blocked = None;
-        }
+        self.ready = offer.as_ref().is_some_and(|(_, ready)| *ready);
+        self.release = offer.map(|(release, _)| release);
+        self.next_probe = None;
+        self.blocked = None;
     }
 
     #[cfg(windows)]
