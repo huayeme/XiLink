@@ -273,7 +273,7 @@ fn send_button_rejects_invalid_input_and_blocks_duplicates_until_drained() {
     press(&mut t);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests.try_recv().unwrap().bytes, [10, 255]);
-    events.control(BackgroundEvent::SendDrained);
+    events.control(BackgroundEvent::SendDrained(serial::SendOrigin::Manual));
     t.handle_background_events(&app);
     press(&mut t);
     assert_eq!(requests.try_recv().unwrap().bytes, [10, 255]);
@@ -318,7 +318,7 @@ fn receive_and_send_format_controls_change_only_their_own_bytes() {
     send(&mut t, None);
     send(&mut t, Some(tr!(draft.send)));
     assert_eq!(requests.try_recv().unwrap().bytes, b"41");
-    events.control(BackgroundEvent::SendDrained);
+    events.control(BackgroundEvent::SendDrained(serial::SendOrigin::Manual));
     t.handle_background_events(&app);
     receive(&mut t, Some(tr!(settings.utf8)));
     send(&mut t, Some(tr!(settings.hex)));
@@ -1439,4 +1439,124 @@ fn filter_panel_edits_update_records_and_header_in_the_same_frame() {
     assert!(screen.node(tr!(filter.collapse)).is_none());
     assert!(!t.title_tools()[0].active);
     assert!(t.title_tools()[0].badge);
+}
+
+#[test]
+fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
+    use super::schedule::ScheduleItem;
+
+    let mut screen = TestUi::new();
+    let (app, notices) = crate::core::events::record_notices();
+    let (events, bg_rx) = serial::event_channel(Wake::default());
+    let (bg_tx, requests) = flume::bounded(2);
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, bg_rx, Some(bg_tx)),
+        ..Default::default()
+    };
+    let mut layout = Terminal::layout();
+    let theme = ThemeConfig::default();
+    let mut prefs = SerialPreferences::default();
+
+    let mut step = |screen: &mut TestUi, t: &mut Terminal, input: Vec<Event>| {
+        screen.frame(input, |ui| {
+            theme.apply(ui);
+            t.handle_background_events(&app);
+            t.poll_schedule(ui.ctx(), &app);
+            t.show_content(
+                ui,
+                &theme,
+                &app,
+                &mut layout,
+                &mut prefs,
+                &Default::default(),
+            );
+        });
+    };
+
+    // Open schedule drawer via title tool index 1.
+    t.toggle_title_tool(1);
+    step(&mut screen, &mut t, vec![]);
+    assert!(t.title_tools()[1].active);
+    assert!(!t.title_tools()[1].badge);
+    assert!(screen.node(tr!(schedule.add_item)).is_some());
+
+    // Add an item, toggle UTF-8 -> HEX, then remove it.
+    let add = screen.click(tr!(schedule.add_item));
+    step(&mut screen, &mut t, vec![add]);
+    step(&mut screen, &mut t, vec![]);
+    assert_eq!(t.schedule.items().len(), 1);
+    assert!(screen.node(tr!(schedule.switch_to_hex)).is_some());
+
+    let to_hex = screen.click(tr!(schedule.switch_to_hex));
+    step(&mut screen, &mut t, vec![to_hex]);
+    step(&mut screen, &mut t, vec![]);
+    assert_eq!(t.schedule.items()[0].format, DisplayMode::Hex);
+
+    let remove = screen.click(tr!(schedule.remove_item));
+    step(&mut screen, &mut t, vec![remove]);
+    step(&mut screen, &mut t, vec![]);
+    assert!(t.schedule.items().is_empty());
+
+    // Configure an item and trigger one-shot send before starting the timer.
+    t.schedule.set_items(vec![ScheduleItem {
+        id: 1,
+        enabled: true,
+        format: DisplayMode::Ascii,
+        payload: "AT+PING".into(),
+        interval_text: "200".into(),
+        repeat_text: "2".into(),
+    }]);
+    t.schedule.set_append_crlf(true);
+    step(&mut screen, &mut t, vec![]);
+
+    let once = screen.click(tr!(schedule.send_once));
+    step(&mut screen, &mut t, vec![once]);
+    assert_eq!(requests.try_recv().unwrap().bytes, b"AT+PING\r\n");
+    assert!(t.draft.send_pending());
+    events.control(BackgroundEvent::SendDrained(serial::SendOrigin::Manual));
+    step(&mut screen, &mut t, vec![]);
+    assert!(!t.draft.send_pending());
+
+    // Start timed sending, collapse drawer -> badge turns on while running.
+    let start = screen.click(tr!(schedule.start));
+    step(&mut screen, &mut t, vec![start]);
+    assert!(t.schedule.is_running());
+    assert_eq!(requests.try_recv().unwrap().bytes, b"AT+PING\r\n");
+    let run_id = t.schedule.active_run_id().unwrap();
+
+    t.toggle_title_tool(1);
+    assert!(!t.title_tools()[1].active);
+    assert!(t.title_tools()[1].badge);
+
+    // Manual send works alongside scheduled run without corrupting scheduled state.
+    t.draft.replace_draft("MANUAL".into());
+    t.draft
+        .send_data(&t.connection, &app, SerialPreferences::default());
+    assert_eq!(requests.try_recv().unwrap().bytes, b"MANUAL");
+    events.control(BackgroundEvent::SendDrained(serial::SendOrigin::Manual));
+    step(&mut screen, &mut t, vec![]);
+    assert!(!t.draft.send_pending());
+    assert!(t.schedule.is_running());
+
+    // Reopen the panel and verify progress after the packet drains.
+    t.toggle_title_tool(1);
+    events.control(BackgroundEvent::SendDrained(serial::SendOrigin::Scheduled(
+        run_id,
+    )));
+    step(&mut screen, &mut t, vec![]);
+    assert!(screen.node("1 / 2").is_some());
+    t.toggle_title_tool(1);
+
+    // Unexpected disconnect stops scheduled sending and reconnect does not auto-resume.
+    events.control(BackgroundEvent::Closed(None));
+    step(&mut screen, &mut t, vec![]);
+    assert!(!t.schedule.is_running());
+    assert!(!t.title_tools()[1].badge);
+    assert!(notices
+        .try_iter()
+        .any(|n| n.is_error && n.text.contains(tr!(schedule.disconnected))));
+
+    events.control(BackgroundEvent::Opened("COM3".into()));
+    step(&mut screen, &mut t, vec![]);
+    assert!(!t.schedule.is_running());
 }

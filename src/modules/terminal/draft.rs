@@ -23,7 +23,7 @@ pub(super) enum PayloadError {
 }
 
 impl PayloadError {
-    fn message(self) -> &'static str {
+    pub(super) fn message(self) -> &'static str {
         match self {
             Self::Utf8Limit => tr!(draft.utf8_limit),
             Self::HexLimit => tr!(draft.hex_limit),
@@ -91,6 +91,16 @@ impl Draft {
             Ok(bytes) => bytes,
             Err(error) => return app_tx.error(error.message()),
         };
+        self.send_bytes(connection, app_tx, bytes);
+    }
+
+    pub(super) fn send_bytes(&mut self, connection: &Connection, app_tx: &Notices, bytes: Vec<u8>) {
+        if self.send_pending() {
+            return;
+        }
+        if let Some(reason) = connection.send_unavailable() {
+            return app_tx.error(reason);
+        }
         let total = bytes.len();
         match connection.send(bytes) {
             Ok(progress) => self.pending_send = Some(PendingSend { progress, total }),

@@ -256,7 +256,10 @@ fn a_send_timeout_leaves_the_draft_and_reception_active() {
     let request = requests.try_recv().unwrap();
     request.accepted.store(1, Ordering::Relaxed);
     terminal.draft.replace_draft("next".into());
-    events.control(BackgroundEvent::SendFailed(tr!(serial.stalled).into()));
+    events.control(BackgroundEvent::SendFailed(
+        SendOrigin::Manual,
+        tr!(serial.stalled).into(),
+    ));
     events.data(CaptureDirection::Rx, Local::now(), b"OK", None);
     terminal.handle_background_events(&app);
     assert!(terminal.is_open());
@@ -307,6 +310,7 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
         tx.send(SendRequest {
             bytes: vec![1, 2, 3],
             accepted: progress.clone(),
+            origin: SendOrigin::Manual,
         })
         .unwrap();
         let mut port = Port {
@@ -333,13 +337,13 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
         assert_eq!(
             queue
                 .iter()
-                .filter(|e| matches!(e, BackgroundEvent::SendFailed(reason) if *reason == error))
+                .filter(|e| matches!(e, BackgroundEvent::SendFailed(_, reason) if *reason == error))
                 .count(),
             1
         );
         assert!(!queue
             .iter()
-            .any(|e| matches!(e, BackgroundEvent::SendDrained)));
+            .any(|e| matches!(e, BackgroundEvent::SendDrained(_))));
     }
 }
 
@@ -389,6 +393,7 @@ fn close_drains_pending_input_even_if_the_display_is_overloaded() {
     tx.send(SendRequest {
         bytes: vec![1],
         accepted: Arc::default(),
+        origin: SendOrigin::Manual,
     })
     .unwrap();
     let (events, receiver) = event_channel(Wake::default());
@@ -462,6 +467,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
         tx.send(SendRequest {
             bytes: bytes.to_vec(),
             accepted: Arc::default(),
+            origin: SendOrigin::Manual,
         })
         .unwrap();
     }
@@ -502,7 +508,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
         ids.push(id);
         assert!(matches!(
             events.pop_front(),
-            Some(BackgroundEvent::SendDrained)
+            Some(BackgroundEvent::SendDrained(SendOrigin::Manual))
         ));
     }
     assert_ne!(ids[0], ids[1]);
@@ -520,6 +526,7 @@ fn readable_capture_joins_partial_writes_only_within_one_send() {
         tx.send(SendRequest {
             bytes,
             accepted: Arc::default(),
+            origin: SendOrigin::Manual,
         })
         .unwrap();
     }
@@ -813,7 +820,7 @@ fn display_batches_share_one_wake_but_control_events_wake_immediately() {
     for _ in 0..100 {
         events.data(CaptureDirection::Rx, Local::now(), b"byte", None);
     }
-    events.control(BackgroundEvent::SendDrained);
+    events.control(BackgroundEvent::SendDrained(SendOrigin::Manual));
     assert_eq!(
         rx.try_iter().collect::<Vec<_>>(),
         [DISPLAY_BATCH_DELAY, Duration::ZERO]
@@ -879,6 +886,7 @@ fn send_timeout_keeps_the_session_open_for_the_next_request() {
             tx.send(SendRequest {
                 bytes: bytes.to_vec(),
                 accepted: Arc::default(),
+                origin: SendOrigin::Manual,
             })
             .unwrap();
         }
@@ -906,7 +914,7 @@ fn send_timeout_keeps_the_session_open_for_the_next_request() {
                 .take()
                 .0
                 .iter()
-                .filter(|e| matches!(e, BackgroundEvent::SendDrained))
+                .filter(|e| matches!(e, BackgroundEvent::SendDrained(_)))
                 .count(),
             1
         );

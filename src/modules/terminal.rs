@@ -9,12 +9,14 @@ use xilink_ui::{
 
 mod draft;
 mod records;
+mod schedule;
 mod serial;
 #[cfg(test)]
 mod tests;
 use draft::Draft;
 use records::Records;
-use serial::{BackgroundEvent, Connection, ConnectionState, PortSettings};
+use schedule::Schedule;
+use serial::{BackgroundEvent, Connection, ConnectionState, PortSettings, SendOrigin};
 
 const COMMON_BAUD_RATES: [&str; 13] = [
     "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400", "460800",
@@ -58,12 +60,14 @@ fn format_bytes(bytes: u64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RightTool {
     Filter,
+    Schedule,
 }
 
 pub struct Terminal {
     connection: Connection,
     records: Records,
     draft: Draft,
+    schedule: Schedule,
     active_tool: Option<RightTool>,
     available_ports: Vec<String>,
     port_scan: Option<flume::Receiver<Result<Vec<String>, String>>>,
@@ -85,6 +89,7 @@ impl Default for Terminal {
             connection: Connection::default(),
             records: Records::default(),
             draft: Draft::default(),
+            schedule: Schedule::default(),
             active_tool: None,
             available_ports: Vec::new(),
             port_scan: None,
@@ -107,18 +112,27 @@ impl Terminal {
         self.connection.idle()
     }
 
-    pub fn title_tools(&self) -> [TitleTool<'static>; 1] {
+    pub fn title_tools(&self) -> [TitleTool<'static>; 2] {
         let filter_open = self.active_tool == Some(RightTool::Filter);
-        [TitleTool {
-            icon: Icon::Filter,
-            label: tr!(filter.title),
-            badge: !filter_open && self.records.has_active_filter(),
-            active: filter_open,
-        }]
+        let schedule_open = self.active_tool == Some(RightTool::Schedule);
+        [
+            TitleTool {
+                icon: Icon::Filter,
+                label: tr!(filter.title),
+                badge: !filter_open && self.records.has_active_filter(),
+                active: filter_open,
+            },
+            TitleTool {
+                icon: Icon::Clock,
+                label: tr!(schedule.title),
+                badge: !schedule_open && self.schedule.is_running(),
+                active: schedule_open,
+            },
+        ]
     }
 
     pub fn toggle_title_tool(&mut self, index: usize) {
-        let Some(tool) = [RightTool::Filter].get(index).copied() else {
+        let Some(tool) = [RightTool::Filter, RightTool::Schedule].get(index).copied() else {
             return;
         };
         if self.active_tool == Some(tool) {
@@ -127,6 +141,7 @@ impl Terminal {
             self.active_tool = Some(tool);
             match tool {
                 RightTool::Filter => self.records.focus_filter(),
+                RightTool::Schedule => self.schedule.request_focus_first(),
             }
         }
     }
@@ -276,7 +291,17 @@ impl Terminal {
         }
     }
 
+    pub fn poll_schedule(&mut self, ctx: &egui::Context, tx: &Notices) {
+        if let Some(delay) = self
+            .schedule
+            .tick(std::time::Instant::now(), &self.connection, tx)
+        {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
     pub fn handle_background_events(&mut self, app_tx: &Notices) {
+        let now = std::time::Instant::now();
         self.connection.poll(app_tx, |event, previous| match event {
             BackgroundEvent::Opened(_) => {}
             BackgroundEvent::Data {
@@ -290,19 +315,27 @@ impl Terminal {
             BackgroundEvent::DisplayGap { rx_bytes, tx_bytes } => {
                 self.records.gap(rx_bytes, tx_bytes)
             }
-            BackgroundEvent::SendDrained => self.draft.drained(),
-            BackgroundEvent::SendFailed(error) => {
+            BackgroundEvent::SendDrained(SendOrigin::Manual) => self.draft.drained(),
+            BackgroundEvent::SendDrained(SendOrigin::Scheduled(run_id)) => {
+                self.schedule.record_drained(run_id, now, app_tx);
+            }
+            BackgroundEvent::SendFailed(SendOrigin::Manual, error) => {
                 let message = match self.draft.interrupted() {
                     Some(progress) => format!("{error}\n{progress}"),
                     None => error,
                 };
                 app_tx.error(message);
             }
+            BackgroundEvent::SendFailed(SendOrigin::Scheduled(run_id), error) => {
+                self.schedule.on_send_failed(run_id, error, app_tx);
+            }
             BackgroundEvent::Closed(error) => {
                 if matches!(previous, ConnectionState::Open | ConnectionState::Closing) {
                     self.records.end_session();
                 }
                 Self::reconcile_selected_port(&self.available_ports, &mut self.selected_port);
+                let unexpected = error.is_some() || previous != ConnectionState::Closing;
+                self.schedule.on_connection_closed(unexpected, app_tx);
                 let interrupted = self.draft.interrupted();
                 match (error, interrupted) {
                     (Some(error), Some(draft)) => app_tx.error(format!("{error}\n{draft}")),
@@ -332,6 +365,7 @@ impl Terminal {
     }
 
     pub fn on_exit(&mut self, app_tx: &Notices) {
+        self.schedule.stop();
         self.connection.shutdown();
         self.handle_background_events(app_tx);
         if self.connection.state() != ConnectionState::Closed && self.draft.send_pending() {
@@ -601,11 +635,26 @@ impl Terminal {
         });
         if let (Some(tool), Some(right)) = (self.active_tool, rects.right) {
             let mut close = false;
+            let mut send_once = None;
             controls::panel(ui, t, right, "right-tool", |ui| match tool {
                 RightTool::Filter => {
                     close = self.records.show_filter_panel(ui, t, *prefs);
                 }
+                RightTool::Schedule => {
+                    let outcome = self.schedule.show_panel(
+                        ui,
+                        t,
+                        &self.connection,
+                        self.draft.send_pending(),
+                        tx,
+                    );
+                    close = outcome.close;
+                    send_once = outcome.send_once;
+                }
             });
+            if let Some(bytes) = send_once {
+                self.draft.send_bytes(&self.connection, tx, bytes);
+            }
             if close {
                 self.active_tool = None;
             }

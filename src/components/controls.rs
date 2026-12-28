@@ -10,6 +10,7 @@ mod input;
 mod labels;
 mod navigation;
 mod panels;
+mod schedule;
 mod selectors;
 mod status;
 
@@ -33,6 +34,7 @@ pub use input::{prepare_input, Composition};
 pub use labels::{compact_heading, field_label, heading, label, notice, secondary, title};
 pub use navigation::{navigation_dialog, NavigationPage};
 pub use panels::{empty_state, panel, split_status_bar};
+pub use schedule::{schedule_item_card, ScheduleItemOutcome, ScheduleItemProps};
 pub use selectors::{choice, combo_box, dropdown_value, editable_combo};
 pub use status::{status, transfer_stats, TransferRow};
 

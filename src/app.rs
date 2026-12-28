@@ -111,6 +111,7 @@ impl eframe::App for MyApp {
         let wake = self.inbox.attach(|| ctx.clone().into());
         self.terminal.poll_ports(ctx, &self.notices);
         self.terminal.handle_background_events(&self.notices);
+        self.terminal.poll_schedule(ctx, &self.notices);
 
         self.process.poll(wake);
         self.persistence.update(wake, &self.config);

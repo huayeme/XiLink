@@ -44,9 +44,32 @@ impl SendProgress {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SendOrigin {
+    #[default]
+    Manual,
+    Scheduled(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendError {
+    QueueFull,
+    Unavailable(&'static str),
+}
+
+impl SendError {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::QueueFull => tr!(serial.queue_full),
+            Self::Unavailable(reason) => reason,
+        }
+    }
+}
+
 pub(super) struct SendRequest {
     pub(super) bytes: Vec<u8>,
     accepted: Arc<AtomicUsize>,
+    origin: SendOrigin,
 }
 
 pub(super) enum BackgroundEvent {
@@ -62,8 +85,8 @@ pub(super) enum BackgroundEvent {
         rx_bytes: u64,
         tx_bytes: u64,
     },
-    SendDrained,
-    SendFailed(String),
+    SendDrained(SendOrigin),
+    SendFailed(SendOrigin, String),
 }
 
 #[derive(Default)]
@@ -129,8 +152,8 @@ impl EventSender {
             event,
             BackgroundEvent::Opened(_)
                 | BackgroundEvent::Closed(_)
-                | BackgroundEvent::SendDrained
-                | BackgroundEvent::SendFailed(_)
+                | BackgroundEvent::SendDrained(_)
+                | BackgroundEvent::SendFailed(_, _)
         ));
         self.update(Duration::ZERO, |queue| {
             if matches!(event, BackgroundEvent::Opened(_)) {
@@ -267,7 +290,7 @@ impl SerialWorker {
         open: impl FnOnce(&PortSettings) -> serialport::Result<P> + Send + 'static,
     ) -> io::Result<Self> {
         let write_chunk = (settings.baud_rate / 500).clamp(1, 512) as usize;
-        let (requests, worker_requests) = flume::bounded(1);
+        let (requests, worker_requests) = flume::bounded(2);
         let (worker_events, events) = event_channel(wake.clone());
         let control = Arc::new(Control::new()?);
         let worker_control = Arc::clone(&control);
@@ -448,22 +471,37 @@ impl Connection {
     }
 
     pub(super) fn send(&self, bytes: Vec<u8>) -> Result<SendProgress, &'static str> {
+        self.try_send(bytes, SendOrigin::Manual)
+            .map_err(SendError::message)
+    }
+
+    pub(super) fn try_send(
+        &self,
+        bytes: Vec<u8>,
+        origin: SendOrigin,
+    ) -> Result<SendProgress, SendError> {
         if let Some(reason) = self.send_unavailable() {
-            return Err(reason);
+            return Err(SendError::Unavailable(reason));
         }
-        let worker = self.current.as_ref().ok_or(tr!(serial.disconnected))?;
+        let worker = self
+            .current
+            .as_ref()
+            .ok_or(SendError::Unavailable(tr!(serial.disconnected)))?;
         let progress = SendProgress::default();
         let request = SendRequest {
             bytes,
             accepted: progress.0.clone(),
+            origin,
         };
         match worker.requests.try_send(request) {
             Ok(()) => {
                 worker.control.signal.notify();
                 Ok(progress)
             }
-            Err(flume::TrySendError::Full(_)) => Err(tr!(serial.queue_full)),
-            Err(flume::TrySendError::Disconnected(_)) => Err(tr!(serial.disconnected)),
+            Err(flume::TrySendError::Full(_)) => Err(SendError::QueueFull),
+            Err(flume::TrySendError::Disconnected(_)) => {
+                Err(SendError::Unavailable(tr!(serial.disconnected)))
+            }
         }
     }
 
@@ -541,6 +579,7 @@ struct PendingWrite {
     bytes: Vec<u8>,
     offset: usize,
     accepted: Arc<AtomicUsize>,
+    origin: SendOrigin,
     progress: Instant,
 }
 
@@ -609,7 +648,7 @@ fn communicate(
     let output_window = (write_chunk * 2) as u32;
     let mut buffer = [0; 1024];
     let mut pending: Option<PendingWrite> = None;
-    let mut awaiting_drain: Option<Instant> = None;
+    let mut awaiting_drain: Option<(Instant, SendOrigin)> = None;
     let mut closing = None;
     let mut closing_rx = 0;
     static NEXT_TRANSFER: AtomicU64 = AtomicU64::new(0);
@@ -653,8 +692,8 @@ fn communicate(
             match port.output_queued() {
                 Ok(queued) => {
                     if queued == 0 {
-                        if awaiting_drain.take().is_some() {
-                            events.control(BackgroundEvent::SendDrained);
+                        if let Some((_, origin)) = awaiting_drain.take() {
+                            events.control(BackgroundEvent::SendDrained(origin));
                         }
                         if closing_rx == 0 {
                             return None;
@@ -679,20 +718,20 @@ fn communicate(
             continue;
         }
 
-        if let Some(accepted_at) = awaiting_drain {
+        if let Some((accepted_at, origin)) = awaiting_drain {
             match port.output_queued() {
                 Ok(0) => {
-                    if !events.control(BackgroundEvent::SendDrained) {
+                    if !events.control(BackgroundEvent::SendDrained(origin)) {
                         return None;
                     }
                     awaiting_drain = None;
                 }
                 Ok(queued) if accepted_at.elapsed() >= output_stall_timeout => {
                     awaiting_drain = None;
-                    if !events.control(BackgroundEvent::SendFailed(tr!(
-                        serial.drain_timeout,
-                        queued = queued
-                    ))) {
+                    if !events.control(BackgroundEvent::SendFailed(
+                        origin,
+                        tr!(serial.drain_timeout, queued = queued),
+                    )) {
                         return None;
                     }
                     continue;
@@ -708,11 +747,17 @@ fn communicate(
         }
 
         if pending.is_none() {
-            if let Ok(SendRequest { bytes, accepted }) = requests.try_recv() {
+            if let Ok(SendRequest {
+                bytes,
+                accepted,
+                origin,
+            }) = requests.try_recv()
+            {
                 pending = Some(PendingWrite {
                     transfer: NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed),
                     bytes,
                     accepted,
+                    origin,
                     offset: 0,
                     progress: Instant::now(),
                 });
@@ -747,7 +792,7 @@ fn communicate(
                             return None;
                         }
                         if finished {
-                            awaiting_drain = Some(write.progress);
+                            awaiting_drain = Some((write.progress, write.origin));
                             pending = None;
                         }
                         continue;
@@ -773,8 +818,12 @@ fn communicate(
                 }
                 continue;
             }
+            let origin = write.origin;
             pending = None;
-            if !events.control(BackgroundEvent::SendFailed(tr!(serial.stalled).to_owned())) {
+            if !events.control(BackgroundEvent::SendFailed(
+                origin,
+                tr!(serial.stalled).to_owned(),
+            )) {
                 return None;
             }
             continue;
