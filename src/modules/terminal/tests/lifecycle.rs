@@ -135,12 +135,54 @@ fn no_device_and_invalid_baud_are_rejected_before_spawning_a_worker() {
 }
 
 #[test]
+fn closing_with_one_packet_keeps_the_last_data_available_to_copy() {
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, None),
+        records: Records::new(HistoryPreferences {
+            max_packets: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut prefs = SerialPreferences::default();
+    events.data(CaptureDirection::Rx, Local::now(), b"last", None);
+    t.handle_background_events(&app);
+    t.records.refresh_rx_display(prefs);
+    assert_eq!(t.records.visible_texts(prefs), ["last"]);
+    t.toggle_port(&app, egui::Context::default(), &Default::default());
+    events.control(BackgroundEvent::Closed(None));
+    t.handle_background_events(&app);
+    assert_eq!(t.connection.state(), ConnectionState::Closed);
+    t.records.refresh_rx_display(prefs);
+    assert_eq!(t.records.visible_texts(prefs), ["last"]);
+    let mut screen = crate::modules::test_ui::TestUi::new();
+    let theme = ThemeConfig::default();
+    let mut draw = |ui: &mut egui::Ui| {
+        theme.apply(ui);
+        t.records.show(false, ui, &theme, &app, &mut prefs);
+    };
+    screen.frame(vec![], &mut draw);
+    assert!(screen.node(tr!(records.history_limit)).is_none());
+    let copy = screen.click(tr!(records.copy));
+    let output = screen.frame(vec![copy], &mut draw);
+    assert!(output
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "last")));
+}
+
+#[test]
 fn open_close_and_reopen_never_join_records_from_different_sessions() {
     let (app, notices) = crate::core::events::record_notices();
     let ctx = egui::Context::default();
     let (events, bg_rx) = serial::event_channel(ctx.clone().into());
     let mut t = Terminal {
         connection: Connection::mock(ConnectionState::Opening, bg_rx, None),
+        records: Records::new(HistoryPreferences {
+            max_packets: 2,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     assert!(t.is_connecting());

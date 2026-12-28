@@ -3,7 +3,7 @@ use crate::core::capture::CaptureDirection;
 use crate::core::config::{DisplayMode, HistoryPreferences, SerialPreferences};
 use crate::core::data_pipeline::RingBuffer;
 use crate::core::events::Notices;
-use crate::modules::terminal_log::{LogCache, LogLine, LogPosition, Packet};
+use crate::modules::terminal_log::{LogCache, LogLine, LogPosition, Packet, RecordBreak};
 use chrono::{DateTime, Local};
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -53,6 +53,7 @@ pub(super) struct Records {
     omitted_rx_bytes: u64,
     omitted_tx_bytes: u64,
     rx_buffer: RingBuffer<Packet>,
+    pending_break: RecordBreak,
     packets_evicted: bool,
     display_limited: bool,
     rx_dirty: bool,
@@ -79,6 +80,7 @@ impl Records {
             omitted_rx_bytes: 0,
             omitted_tx_bytes: 0,
             rx_buffer: RingBuffer::new(history.max_packets as usize),
+            pending_break: RecordBreak::default(),
             packets_evicted: false,
             display_limited: false,
             rx_dirty: false,
@@ -139,18 +141,20 @@ impl Records {
         bytes: Vec<u8>,
         transfer: Option<(u64, bool)>,
     ) {
+        if bytes.is_empty() {
+            return;
+        }
         let sent = matches!(direction, CaptureDirection::Tx);
         if sent {
             self.tx_bytes += bytes.len() as u64;
         } else {
             self.rx_bytes += bytes.len() as u64;
         }
-        self.push_packet(Packet::fragment(time, bytes, sent, transfer));
-    }
-
-    fn push_packet(&mut self, packet: Packet) {
-        let evicted = self.rx_buffer.push(packet);
-        if evicted.as_ref().is_some_and(Packet::has_data) {
+        // Only actual data occupies history. A boundary matters when the next
+        // packet arrives, and repeated boundaries need only two direction flags.
+        let packet = Packet::fragment(time, bytes, sent, transfer)
+            .after(std::mem::take(&mut self.pending_break));
+        if self.rx_buffer.push(packet).is_some() {
             self.packets_evicted = true;
         }
         self.rx_dirty = true;
@@ -161,16 +165,12 @@ impl Records {
         self.tx_bytes += tx_bytes;
         self.omitted_rx_bytes += rx_bytes;
         self.omitted_tx_bytes += tx_bytes;
-        if rx_bytes != 0 {
-            self.push_packet(Packet::RxGap);
-        }
-        if tx_bytes != 0 {
-            self.push_packet(Packet::TxGap);
-        }
+        self.pending_break.rx |= rx_bytes != 0;
+        self.pending_break.tx |= tx_bytes != 0;
     }
 
     pub(super) fn end_session(&mut self) {
-        self.push_packet(Packet::SessionBoundary);
+        self.pending_break = RecordBreak { rx: true, tx: true };
     }
 
     fn rebuild_rx_cache(&mut self, prefs: SerialPreferences) {
@@ -235,6 +235,7 @@ impl Records {
 
     pub(super) fn clear_records(&mut self) {
         self.rx_buffer.clear();
+        self.pending_break = RecordBreak::default();
         self.packets_evicted = false;
         self.display_limited = false;
         self.cached_rx_lines.clear();

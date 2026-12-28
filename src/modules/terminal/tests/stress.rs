@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn gaps_and_empty_events_never_consume_packet_capacity() {
+    let now = Local::now();
+    let prefs = SerialPreferences::default();
+    let mut records = Records::new(HistoryPreferences {
+        max_packets: 2,
+        ..Default::default()
+    });
+    for (direction, transfer, gap, expected) in [
+        (CaptureDirection::Rx, None, (1, 0), vec!["a", "b"]),
+        (CaptureDirection::Rx, None, (0, 1), vec!["ab"]),
+        (
+            CaptureDirection::Tx,
+            Some((1, false)),
+            (0, 1),
+            vec![">>> a", ">>> b"],
+        ),
+        (
+            CaptureDirection::Tx,
+            Some((1, false)),
+            (1, 0),
+            vec![">>> ab"],
+        ),
+    ] {
+        records.clear_records();
+        records.record(direction, now, vec![b'a'], transfer);
+        records.refresh_rx_display(prefs);
+        for _ in 0..100 {
+            records.gap(gap.0, gap.1);
+            records.record(direction, now, Vec::new(), transfer);
+        }
+        records.record(direction, now, vec![b'b'], transfer);
+        records.end_session();
+        records.end_session();
+        records.refresh_rx_display(prefs);
+        assert_eq!(records.visible_texts(prefs), expected);
+        assert_eq!(records.omitted(), (gap.0 * 100, gap.1 * 100));
+        let (a, b) = records.packets();
+        assert_eq!(a.len() + b.len(), 2);
+    }
+}
+
+#[test]
 fn custom_history_limits_apply_to_rows_and_packets_after_clear() {
     let prefs = SerialPreferences::default();
     let mut t = Terminal::new(HistoryPreferences {

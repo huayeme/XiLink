@@ -9,25 +9,26 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(super) struct PacketData {
+#[derive(Default)]
+pub(super) struct RecordBreak {
+    pub(super) rx: bool,
+    pub(super) tx: bool,
+}
+
+pub(super) struct Packet {
     id: u64,
     time: DateTime<Local>,
     bytes: Vec<u8>,
     sent: bool,
     transfer: Option<(u64, bool)>,
     continuous_rx: bool,
-}
-
-pub(super) enum Packet {
-    Data(PacketData),
-    SessionBoundary,
-    RxGap,
-    TxGap,
+    before: RecordBreak,
 }
 
 impl Packet {
-    pub(super) fn has_data(&self) -> bool {
-        matches!(self, Self::Data(packet) if !packet.bytes.is_empty())
+    pub(super) fn after(mut self, before: RecordBreak) -> Self {
+        self.before = before;
+        self
     }
 
     pub(super) fn fragment(
@@ -37,14 +38,15 @@ impl Packet {
         transfer: Option<(u64, bool)>,
     ) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        Self::Data(PacketData {
+        Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             time,
             continuous_rx: !sent && !bytes.is_empty() && memchr2(b'\r', b'\n', &bytes).is_none(),
             bytes,
             sent,
             transfer,
-        })
+            before: RecordBreak::default(),
+        }
     }
 }
 
@@ -313,7 +315,7 @@ struct RecordBuilder {
 }
 
 impl RecordBuilder {
-    fn push(&mut self, packet: &PacketData, rows: &mut RawRows) {
+    fn push(&mut self, packet: &Packet, rows: &mut RawRows) {
         if rows.mode == DisplayMode::Hex {
             // A read is the only available RX boundary. TX has explicit transfer boundaries.
             self.push_part(packet, 0..packet.bytes.len());
@@ -344,7 +346,7 @@ impl RecordBuilder {
         }
     }
 
-    fn push_part(&mut self, packet: &PacketData, part: Range<usize>) {
+    fn push_part(&mut self, packet: &Packet, part: Range<usize>) {
         let row = self.fragment.get_or_insert_with(|| RawRow {
             position: LogPosition(packet.id, part.start),
             time: packet.time,
@@ -398,26 +400,22 @@ impl TextStream {
     // The ring only appends and evicts from its front. Its leading fragment can
     // shift on every read, so keep the bytes and re-index, not re-decode, them.
     fn render(&mut self, packets: &[&Packet], timestamp: bool) -> Vec<LogLine> {
-        let mut data = packets.iter().map(|packet| match packet {
-            Packet::Data(data) => data,
-            _ => unreachable!(),
-        });
-        let reuse = data
-            .clone()
+        let reuse = packets
+            .iter()
             .rposition(|d| Some(d.id) == self.last_id)
             .map_or(0, |i| i + 1);
-        let retained: usize = data.clone().take(reuse).map(|d| d.bytes.len()).sum();
+        let retained: usize = packets[..reuse].iter().map(|d| d.bytes.len()).sum();
         let raw = Rc::make_mut(&mut self.bytes);
         let mut offset = raw.len() - retained;
         if offset >= retained / 2 {
             raw.drain(..offset);
             offset = 0;
         }
-        for packet in data.clone().skip(reuse) {
+        for packet in &packets[reuse..] {
             raw.extend_from_slice(&packet.bytes);
             self.last_id = Some(packet.id);
         }
-        let first = data.next().expect("nonempty stream");
+        let first = packets[0];
         vec![LogLine {
             position: LogPosition(first.id, 0),
             sent: false,
@@ -471,7 +469,8 @@ impl LogCache {
             && !packets.is_empty()
             && packets
                 .iter()
-                .all(|p| matches!(p, Packet::Data(data) if data.continuous_rx))
+                .enumerate()
+                .all(|(i, p)| p.continuous_rx && (i == 0 || !p.before.rx))
         {
             self.chunks.clear();
             return self.stream.render(&packets, timestamp);
@@ -482,23 +481,17 @@ impl LogCache {
         let mut tx_closed = true;
         let mut bucket = None;
         for (index, packet) in packets.iter().enumerate() {
-            match packet {
-                Packet::SessionBoundary => (rx_closed, tx_closed) = (true, true),
-                Packet::RxGap => rx_closed = true,
-                Packet::TxGap => tx_closed = true,
-                Packet::Data(packet) if !packet.bytes.is_empty() => {
-                    if packet.sent {
-                        tx_closed = packet.transfer.is_none_or(|(_, finished)| finished);
-                    } else {
-                        rx_closed = mode == DisplayMode::Hex || packet.bytes.last() == Some(&b'\n');
-                    }
-                    let current = packet.id / setting!(history.cache_chunk_packets);
-                    if *bucket.get_or_insert(current) != current && rx_closed && tx_closed {
-                        split.push(index + 1);
-                        bucket = Some(current);
-                    }
-                }
-                Packet::Data(_) => {}
+            if packet.sent {
+                rx_closed |= packet.before.rx;
+                tx_closed = packet.transfer.is_none_or(|(_, finished)| finished);
+            } else {
+                tx_closed |= packet.before.tx;
+                rx_closed = mode == DisplayMode::Hex || packet.bytes.last() == Some(&b'\n');
+            }
+            let current = packet.id / setting!(history.cache_chunk_packets);
+            if *bucket.get_or_insert(current) != current && rx_closed && tx_closed {
+                split.push(index + 1);
+                bucket = Some(current);
             }
         }
         if split.last() != Some(&packets.len()) {
@@ -509,17 +502,10 @@ impl LogCache {
         let mut remaining = self.max_rows;
         for bounds in split.windows(2).rev() {
             let range = &packets[bounds[0]..bounds[1]];
-            let id = |p: &&Packet| match p {
-                Packet::Data(data) => Some(data.id),
-                _ => None,
-            };
-            let key = range
-                .iter()
-                .find_map(id)
-                .zip(range.iter().rev().find_map(id))
-                .map(|(first, last)| (first, last, range.len()));
-            let lines = key
-                .and_then(|key| self.chunks.remove(&key))
+            let key = (range[0].id, range[range.len() - 1].id, range.len());
+            let lines = self
+                .chunks
+                .remove(&key)
                 // One extra row distinguishes a full view from a clipped one.
                 .unwrap_or_else(|| build_log_lines(range, mode, timestamp, self.max_rows + 1));
             let count = remaining.min(lines.len());
@@ -536,7 +522,7 @@ impl LogCache {
         let mut output = Vec::with_capacity(self.max_rows - remaining);
         for (lines, count, key) in groups.into_iter().rev() {
             output.extend_from_slice(&lines[lines.len() - count..]);
-            if let Some(key) = key.filter(|_| count == lines.len() || count == self.max_rows) {
+            if count == lines.len() || count == self.max_rows {
                 next.insert(key, lines);
             }
         }
@@ -556,30 +542,26 @@ fn build_log_lines(
     let mut sent = RecordBuilder::default();
     let mut transfer = None;
     for packet in packets {
-        match packet {
-            Packet::Data(packet) if packet.sent && !packet.bytes.is_empty() => {
-                received.flush_fragment(&mut rows, false);
-                let id = packet.transfer.map(|(id, _)| id);
-                if transfer != id {
-                    sent.finish(&mut rows);
-                }
-                transfer = id;
-                sent.push(packet, &mut rows);
-                if packet.transfer.is_none_or(|(_, finished)| finished) {
-                    sent.finish(&mut rows);
-                }
-            }
-            Packet::Data(packet) if !packet.sent && !packet.bytes.is_empty() => {
-                sent.flush_fragment(&mut rows, false);
-                received.push(packet, &mut rows);
-            }
-            Packet::SessionBoundary => {
-                received.finish(&mut rows);
+        if packet.before.rx {
+            received.finish(&mut rows);
+        }
+        if packet.before.tx {
+            sent.finish(&mut rows);
+        }
+        if packet.sent {
+            received.flush_fragment(&mut rows, false);
+            let id = packet.transfer.map(|(id, _)| id);
+            if transfer != id {
                 sent.finish(&mut rows);
             }
-            Packet::RxGap => received.finish(&mut rows),
-            Packet::TxGap => sent.finish(&mut rows),
-            Packet::Data(_) => {}
+            transfer = id;
+            sent.push(packet, &mut rows);
+            if packet.transfer.is_none_or(|(_, finished)| finished) {
+                sent.finish(&mut rows);
+            }
+        } else {
+            sent.flush_fragment(&mut rows, false);
+            received.push(packet, &mut rows);
         }
     }
     received.finish(&mut rows);
@@ -771,8 +753,12 @@ mod tests {
                 )
             })
             .collect();
-        packets.push(Packet::RxGap);
-        packets.push(Packet::fragment(now, b"end\r\n".to_vec(), false, None));
+        packets.push(
+            Packet::fragment(now, b"end\r\n".to_vec(), false, None).after(RecordBreak {
+                rx: true,
+                tx: false,
+            }),
+        );
         let mut cache = LogCache::default();
         let mut frozen = Vec::new();
         for end in 1..=packets.len() {

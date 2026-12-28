@@ -416,15 +416,17 @@ fn history_limit_notice_tracks_the_rows_available_to_copy() {
     frame(&mut records, text, None, true);
     frame(&mut records, text, Some(tr!(records.clear)), false);
 
-    // Evicting a session marker alone loses no data.
+    // Only a new data packet can evict history, even when the ring is full.
     records.end_session();
     for _ in 0..5000 {
         records.record(CaptureDirection::Rx, now, vec![b'a'], None);
     }
     frame(&mut records, text, None, false);
     records.end_session();
+    frame(&mut records, text, None, false);
+    records.record(CaptureDirection::Rx, now, vec![b'b'], None);
     frame(&mut records, text, None, true);
-    assert_eq!(records.totals(), (5000, 0));
+    assert_eq!(records.totals(), (5001, 0));
     assert_eq!(records.omitted(), (0, 0));
     frame(&mut records, text, Some(tr!(records.clear)), false);
 }

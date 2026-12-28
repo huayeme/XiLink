@@ -37,3 +37,6 @@ modules::terminal::tests::interactions::history_limit_notice_tracks_the_rows_ava
 app::tests::workflows::history_limits_are_editable_and_survive_restart
 core::config::tests::history_limits_merge_separately_and_accept_legacy_files
 modules::terminal::tests::stress::custom_history_limits_apply_to_rows_and_packets_after_clear
+modules::terminal::tests::lifecycle::closing_with_one_packet_keeps_the_last_data_available_to_copy
+modules::terminal::tests::lifecycle::open_close_and_reopen_never_join_records_from_different_sessions
+modules::terminal::tests::stress::gaps_and_empty_events_never_consume_packet_capacity
