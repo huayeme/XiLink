@@ -118,3 +118,43 @@ fn switching_format_and_timestamp_rebuilds_the_same_retained_packets() {
     assert_eq!(t.records.lines()[1].text(), ">>> AT");
     assert_eq!(t.records.totals(), (4, 2));
 }
+
+#[test]
+fn repeated_prefix_filter_follows_the_stream_across_packet_eviction() {
+    use super::records::filter::FilterRule;
+
+    let mut records = Records::default();
+    let prefs = SerialPreferences {
+        receive_format: DisplayMode::Ascii,
+        show_timestamp: false,
+        ..Default::default()
+    };
+    let now = Local::now();
+    records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: format!("{}B", "a".repeat(1024)),
+    }]);
+    for _ in 0..1024 {
+        records.record(CaptureDirection::Rx, now, vec![b'A'; 1024], None);
+    }
+    records.refresh_rx_display(prefs);
+    assert!(records.visible_texts(prefs).is_empty());
+
+    // The last byte arrives in a different packet and changes the same row.
+    records.record(CaptureDirection::Rx, now, vec![b'b'], None);
+    records.refresh_rx_display(prefs);
+    let shown = records.visible_texts(prefs);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].len(), 1024 * 1024 + 1);
+    assert!(shown[0].ends_with("Ab"));
+
+    for _ in 0..5000 {
+        records.record(CaptureDirection::Rx, now, vec![b'A'], None);
+    }
+    records.refresh_rx_display(prefs);
+    assert!(records.visible_texts(prefs).is_empty());
+    assert_eq!(records.lines()[0].raw_bytes().len(), 5000);
+    assert_eq!(records.totals(), (1024 * 1024 + 1 + 5000, 0));
+}
