@@ -10,5 +10,5 @@ mod window;
 
 pub use icons::Icon;
 pub use theme::{Appearance, ThemeConfig};
-pub use three_panel::{PanelConfig, PanelLimit, PanelRects, ThreePanelLayout};
-pub use window::{TitleBar, Window, WindowContent};
+pub use three_panel::{PanelConfig, PanelLimit, PanelRects, RightPanelConfig, ThreePanelLayout};
+pub use window::{TitleBar, TitleTool, Window, WindowContent};

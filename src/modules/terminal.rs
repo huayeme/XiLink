@@ -3,7 +3,9 @@ use crate::core::config::{CapturePreferences, SerialPreferences};
 use crate::core::events::{Notices, Wake};
 use eframe::egui;
 use xilink_i18n::tr;
-use xilink_ui::{controls, Icon, PanelLimit, ThemeConfig, ThreePanelLayout};
+use xilink_ui::{
+    controls, Icon, PanelLimit, RightPanelConfig, ThemeConfig, ThreePanelLayout, TitleTool,
+};
 
 mod draft;
 mod records;
@@ -53,10 +55,16 @@ fn format_bytes(bytes: u64) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightTool {
+    Filter,
+}
+
 pub struct Terminal {
     connection: Connection,
     records: Records,
     draft: Draft,
+    active_tool: Option<RightTool>,
     available_ports: Vec<String>,
     port_scan: Option<flume::Receiver<Result<Vec<String>, String>>>,
     initial_port_scan: bool,
@@ -77,6 +85,7 @@ impl Default for Terminal {
             connection: Connection::default(),
             records: Records::default(),
             draft: Draft::default(),
+            active_tool: None,
             available_ports: Vec::new(),
             port_scan: None,
             initial_port_scan: false,
@@ -98,6 +107,35 @@ impl Terminal {
         self.connection.idle()
     }
 
+    pub fn title_tools(&self) -> [TitleTool<'static>; 1] {
+        let filter_open = self.active_tool == Some(RightTool::Filter);
+        [TitleTool {
+            icon: Icon::Filter,
+            label: tr!(filter.title),
+            badge: !filter_open && self.records.has_active_filter(),
+            active: filter_open,
+        }]
+    }
+
+    pub fn toggle_title_tool(&mut self, index: usize) {
+        let Some(tool) = [RightTool::Filter].get(index).copied() else {
+            return;
+        };
+        if self.active_tool == Some(tool) {
+            self.active_tool = None;
+        } else {
+            self.active_tool = Some(tool);
+            match tool {
+                RightTool::Filter => self.records.focus_filter(),
+            }
+        }
+    }
+
+    pub fn open_filter(&mut self) {
+        self.active_tool = Some(RightTool::Filter);
+        self.records.focus_filter();
+    }
+
     pub fn layout() -> ThreePanelLayout {
         ThreePanelLayout::new(xilink_ui::PanelConfig {
             sidebar_ratio: 0.25,
@@ -109,6 +147,12 @@ impl Terminal {
             max_sidebar_ratio: 0.35,
             max_bottom_ratio: 0.70,
             min_bottom_ratio_cap: 0.40,
+        })
+        .with_right(RightPanelConfig {
+            ratio: 0.24,
+            min: 248.,
+            max: 400.,
+            max_ratio: 0.36,
         })
     }
 
@@ -526,7 +570,16 @@ impl Terminal {
         {
             return;
         }
-        let rects = layout.compute(ui.available_rect_before_wrap(), t.spacing());
+        if ui.is_enabled()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
+            self.open_filter();
+        }
+        let rects = layout.compute_with_right(
+            ui.available_rect_before_wrap(),
+            t.spacing(),
+            self.active_tool.is_some(),
+        );
         controls::panel(ui, t, rects.sidebar, "connection", |ui| {
             ui.horizontal(|ui| controls::heading(ui, t, Icon::Sliders, tr!(port.title)));
             controls::divider(ui, t);
@@ -546,15 +599,29 @@ impl Terminal {
         controls::panel(ui, t, rects.bottom, "send", |ui| {
             self.draft.show(&self.connection, ui, t, tx, prefs)
         });
-        if let Some(limit) = layout.handle_splitters(
+        if let (Some(tool), Some(right)) = (self.active_tool, rects.right) {
+            let mut close = false;
+            controls::panel(ui, t, right, "right-tool", |ui| match tool {
+                RightTool::Filter => {
+                    close = self.records.show_filter_panel(ui, t, *prefs);
+                }
+            });
+            if close {
+                self.active_tool = None;
+            }
+        }
+        if let Some(limit) = layout.handle_splitters_with_right(
             ui,
             &rects,
             tr!(layout.resize_sidebar),
             tr!(layout.resize_draft),
+            self.active_tool.map(|_| tr!(layout.resize_right)),
         ) {
             let message = match limit {
                 PanelLimit::SidebarMin => tr!(layout.sidebar_min),
                 PanelLimit::SidebarMax => tr!(layout.sidebar_max),
+                PanelLimit::RightMin => tr!(layout.right_min),
+                PanelLimit::RightMax => tr!(layout.right_max),
                 PanelLimit::BottomMin => tr!(layout.draft_min),
                 PanelLimit::TopMin => tr!(layout.records_min),
             };

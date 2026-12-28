@@ -4413,6 +4413,7 @@ dependencies = [
  "image",
  "libc",
  "memchr",
+ "regex-automata",
  "semver",
  "serde",
  "serde_json",

@@ -110,6 +110,38 @@ impl LogLine {
             .get_or_init(|| self.text.format(self.sent))
     }
 
+    pub(super) fn raw_bytes(&self) -> &[u8] {
+        let bytes = match &self.text.source {
+            LineSource::Record(record) => &record.get().expect("record is finalized").bytes,
+            LineSource::Continuous(stream) => stream.as_ref(),
+        };
+        &bytes[self.text.bytes.clone()]
+    }
+
+    pub(super) fn body_offset(&self) -> usize {
+        let has_bytes = !self.text.bytes.is_empty();
+        let mut offset = 0;
+        if self.text.time.is_some() {
+            offset += 14;
+            if self.sent || has_bytes {
+                offset += 1;
+            }
+        }
+        if self.sent {
+            offset += 3;
+            if has_bytes {
+                offset += 1;
+            }
+        }
+        offset
+    }
+
+    pub(super) fn body(&self) -> &str {
+        let text = self.text();
+        let offset = self.body_offset().min(text.len());
+        &text[offset..]
+    }
+
     fn new(row: RawRow, display_bytes: Range<usize>, mode: DisplayMode, timestamp: bool) -> Self {
         Self {
             position: row.position,

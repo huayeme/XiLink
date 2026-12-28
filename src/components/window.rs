@@ -7,7 +7,7 @@ mod title;
 
 use crate::{theme, toast::Toast, Appearance, ThemeConfig};
 use effects::FrameStyle;
-pub use title::TitleBar;
+pub use title::{TitleBar, TitleTool};
 
 pub(crate) const DEFAULT_VISUAL_SIZE: egui::Vec2 = egui::vec2(1280., 800.);
 const SHADOW_MARGIN: f32 = 16.0;
@@ -78,7 +78,7 @@ impl Window {
         self.check_minimum(frame.rect.size(), current_time);
         egui::CentralPanel::no_frame().show(root, |ui| {
             frame.paint(ui.painter(), theme);
-            let (response, hovering) = title.show(ui, theme, &frame);
+            let (response, hovering, toggled_tool) = title.show(ui, theme, &frame);
             let mut rect = frame.rect;
             rect.min.y = response.rect.bottom();
             self.interact(ui, &frame, response, hovering);
@@ -87,6 +87,7 @@ impl Window {
                 WindowContent {
                     rect,
                     action_active: title.active,
+                    toggled_tool,
                     outer: frame.rect,
                     radius: frame.radius,
                     opacity: frame.opacity,
@@ -103,6 +104,7 @@ impl Window {
 pub struct WindowContent {
     pub rect: egui::Rect,
     pub action_active: bool,
+    pub toggled_tool: Option<usize>,
     outer: egui::Rect,
     radius: u8,
     opacity: f32,

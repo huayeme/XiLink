@@ -10,9 +10,22 @@ use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
 
+pub(super) mod filter;
 pub(super) mod traffic;
 
+use filter::FilterState;
+
 const HISTORY_PACKETS: usize = 5000;
+
+#[derive(Default)]
+struct FilteredView {
+    indices: Vec<usize>,
+    revision: u64,
+    mode: Option<DisplayMode>,
+    scanned_len: usize,
+    first_pos: Option<LogPosition>,
+    last_pos: Option<LogPosition>,
+}
 
 pub(super) struct Records {
     rx_bytes: u64,
@@ -26,6 +39,8 @@ pub(super) struct Records {
     last_rx_refresh: Option<Instant>,
     data_view: controls::DataView<LogPosition>,
     paused_format: Option<(DisplayMode, bool)>,
+    filter: FilterState,
+    filtered: FilteredView,
 }
 
 impl Default for Records {
@@ -42,6 +57,8 @@ impl Default for Records {
             last_rx_refresh: None,
             data_view: controls::DataView::new("rx"),
             paused_format: None,
+            filter: FilterState::default(),
+            filtered: FilteredView::default(),
         }
     }
 }
@@ -134,6 +151,9 @@ impl Records {
             prefs.receive_format,
             prefs.show_timestamp,
         );
+        // A resume can replace the rows between the toolbar and the data view.
+        // Publish the new rows and their matching indices together.
+        self.refresh_filtered(prefs.receive_format);
     }
 
     pub(super) fn refresh_rx_display(&mut self, prefs: SerialPreferences) {
@@ -190,7 +210,88 @@ impl Records {
         self.omitted_rx_bytes = 0;
         self.omitted_tx_bytes = 0;
         self.rx_dirty = false;
+        self.filtered = FilteredView::default();
         self.data_view.clear();
+    }
+
+    pub(super) fn has_active_filter(&self) -> bool {
+        self.filter.has_active_rules()
+    }
+
+    pub(super) fn focus_filter(&mut self) {
+        self.filter.request_focus_first();
+    }
+
+    fn sync_filtered(&mut self, mode: DisplayMode) -> bool {
+        if self.filtered.mode != Some(mode) || self.filtered.revision != self.filter.revision() {
+            self.refresh_filtered(mode);
+        }
+        self.filtered.mode.is_some()
+    }
+
+    fn refresh_filtered(&mut self, mode: DisplayMode) {
+        if !self.filter.is_filtering(mode) {
+            if !self.filtered.indices.is_empty() || self.filtered.mode.is_some() {
+                self.filtered = FilteredView::default();
+            }
+            return;
+        }
+        let rev = self.filter.revision();
+        let len = self.cached_rx_lines.len();
+        let first_pos = self.cached_rx_lines.first().map(|l| l.position);
+        let can_append = self.filtered.mode == Some(mode)
+            && self.filtered.revision == rev
+            && self.filtered.first_pos == first_pos
+            && self.filtered.scanned_len <= len
+            && self
+                .filtered
+                .scanned_len
+                .checked_sub(1)
+                .map(|i| self.cached_rx_lines[i].position)
+                == self.filtered.last_pos;
+        if can_append {
+            // Re-check the last previously scanned row in case a streaming line grew.
+            let start = self.filtered.scanned_len.saturating_sub(1);
+            if self.filtered.indices.last() == Some(&start) {
+                self.filtered.indices.pop();
+            }
+            for index in start..len {
+                if self.filter.matches(&self.cached_rx_lines[index], mode) {
+                    self.filtered.indices.push(index);
+                }
+            }
+        } else {
+            self.filtered.indices.clear();
+            for index in 0..len {
+                if self.filter.matches(&self.cached_rx_lines[index], mode) {
+                    self.filtered.indices.push(index);
+                }
+            }
+        }
+        self.filtered.revision = rev;
+        self.filtered.mode = Some(mode);
+        self.filtered.scanned_len = len;
+        self.filtered.first_pos = first_pos;
+        self.filtered.last_pos = self.cached_rx_lines.last().map(|l| l.position);
+    }
+
+    pub(super) fn show_filter_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &ThemeConfig,
+        prefs: SerialPreferences,
+    ) -> bool {
+        let (mode, _) = self.display_format(prefs);
+        let filtering = self.sync_filtered(mode);
+        let total = self.cached_rx_lines.len();
+        let matched = if filtering {
+            self.filtered.indices.len()
+        } else {
+            total
+        };
+        let close = self.filter.show_panel(ui, t, mode, matched, total);
+        self.sync_filtered(mode);
+        close
     }
 
     pub(super) fn show(
@@ -226,21 +327,35 @@ impl Records {
                 self.clear_records();
                 tx.info(tr!(records.cleared));
             }
-            let copy_hint = if self.cached_rx_lines.is_empty() {
+            let filtering = self.sync_filtered(self.display_format(*prefs).0);
+            let visible_count = if filtering {
+                self.filtered.indices.len()
+            } else {
+                self.cached_rx_lines.len()
+            };
+            let copy_hint = if visible_count == 0 {
                 tr!(records.nothing_to_copy)
             } else {
                 tr!(records.copy)
             };
             let copy = controls::IconButton::new(t, Icon::Copy, copy_hint)
-                .enabled(!self.cached_rx_lines.is_empty())
+                .enabled(visible_count > 0)
                 .show(ui);
             if copy.clicked() {
-                let text = self
-                    .cached_rx_lines
-                    .iter()
-                    .map(LogLine::text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text = if filtering {
+                    self.filtered
+                        .indices
+                        .iter()
+                        .map(|&index| self.cached_rx_lines[index].text())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    self.cached_rx_lines
+                        .iter()
+                        .map(LogLine::text)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
                 ui.ctx().copy_text(text);
                 tx.info(tr!(records.copied));
             }
@@ -295,6 +410,30 @@ impl Records {
                 (tr!(records.waiting_connection), tr!(records.connect_hint))
             };
             controls::empty_state(ui, t, area, Icon::Wave, title, sub);
+        } else if self.filtered.mode.is_some() && self.filtered.indices.is_empty() {
+            controls::empty_state(
+                ui,
+                t,
+                area,
+                Icon::Filter,
+                tr!(filter.no_match),
+                tr!(filter.no_match_hint),
+            );
+        } else if let Some(active_mode) = self.filtered.mode {
+            let lines = &self.cached_rx_lines;
+            let filter = &self.filter;
+            self.data_view.show_keyed_highlighted(
+                ui,
+                t,
+                &self.filtered.indices,
+                prefs.auto_scroll,
+                |&index| lines[index].position,
+                |&index, out| {
+                    let line = &lines[index];
+                    filter.collect_highlights(line, active_mode, out);
+                    (line.text(), line.sent)
+                },
+            );
         } else {
             self.data_view.show_keyed(
                 ui,
@@ -324,5 +463,23 @@ impl Records {
     }
     pub(super) fn dirty(&self) -> bool {
         self.rx_dirty
+    }
+    pub(super) fn filter_mut(&mut self) -> &mut FilterState {
+        &mut self.filter
+    }
+    pub(super) fn visible_texts(&mut self, prefs: SerialPreferences) -> Vec<String> {
+        let (mode, _) = self.display_format(prefs);
+        if self.sync_filtered(mode) {
+            self.filtered
+                .indices
+                .iter()
+                .map(|&index| self.cached_rx_lines[index].text().to_owned())
+                .collect()
+        } else {
+            self.cached_rx_lines
+                .iter()
+                .map(|line| line.text().to_owned())
+                .collect()
+        }
     }
 }

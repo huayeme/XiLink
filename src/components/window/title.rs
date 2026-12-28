@@ -127,6 +127,14 @@ const BTN_STROKE_ALPHA: u8 = 40;
 const BTN_HOVER_SCALE: f32 = 0.08;
 const UI_FADE_THRESHOLD: f32 = 0.01;
 
+#[derive(Clone, Copy)]
+pub struct TitleTool<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub badge: bool,
+    pub active: bool,
+}
+
 pub struct TitleBar<'a> {
     pub name: &'a str,
     pub icon: Icon,
@@ -134,6 +142,7 @@ pub struct TitleBar<'a> {
     pub action_label: &'a str,
     pub badge: bool,
     pub active: bool,
+    pub tools: &'a [TitleTool<'a>],
 }
 
 impl TitleBar<'_> {
@@ -142,7 +151,7 @@ impl TitleBar<'_> {
         ui: &egui::Ui,
         theme: &ThemeConfig,
         frame: &FrameStyle,
-    ) -> (egui::Response, bool) {
+    ) -> (egui::Response, bool, Option<usize>) {
         let painter = ui.painter();
         let title_h_f32 = theme.title_bar_height as f32;
         let absolute_window_rect = frame.rect;
@@ -157,6 +166,7 @@ impl TitleBar<'_> {
             egui::vec2(absolute_window_rect.width(), title_h_f32),
         );
         let mut is_hovering_buttons = false;
+        let mut toggled_tool = None;
         let inner_radius = (actual_corner_radius - active_border_w).max(0.0).round() as u8;
         let title_rounding = egui::CornerRadius {
             nw: inner_radius,
@@ -206,11 +216,18 @@ impl TitleBar<'_> {
             let hit_size = (base_btn_radius * 2.0 + btn_spacing - 2.0).min(30.0);
             let divider_x = min_x - hit_size * 0.5 - INLINE_GAP;
             let tools_right = divider_x - INLINE_GAP;
+            let button_size = controls::field_height(ui, theme);
+            let extra_tools_width = if self.tools.is_empty() {
+                0.
+            } else {
+                let count = self.tools.len() as f32;
+                INLINE_GAP * 2. + 1. + count * button_size + (count - 1.) * INLINE_GAP
+            };
             let name =
                 painter.layout_no_wrap(self.name.to_owned(), window_title_font(theme), text_color);
             let name_width = name.size().x + INLINE_GAP;
             let show_name =
-                tools_right - text_start_x >= controls::field_height(ui, theme) + name_width;
+                tools_right - text_start_x >= button_size + extra_tools_width + name_width;
             let icon_tint = fade_color(egui::Color32::WHITE);
             if show_name {
                 let name_center_y = controls::paint_centered_text(
@@ -236,7 +253,10 @@ impl TitleBar<'_> {
                 ),
                 egui::pos2(tools_right, title_bar_rect.bottom()),
             );
-            is_hovering_buttons = self.show_action(ui, theme, tools, ui_alpha_factor);
+            let (action_hovered, tool_hit) =
+                self.show_actions(ui, theme, tools, ui_alpha_factor, text_color);
+            is_hovering_buttons = action_hovered;
+            toggled_tool = tool_hit;
             painter.vline(
                 divider_x,
                 center_y - 9.0..=center_y + 9.,
@@ -252,62 +272,129 @@ impl TitleBar<'_> {
             }
         }
 
-        (title_interact, is_hovering_buttons)
+        (title_interact, is_hovering_buttons, toggled_tool)
     }
-    fn show_action(
+
+    fn show_actions(
         &mut self,
         ui: &egui::Ui,
         theme: &ThemeConfig,
         tools: Rect,
         opacity: f32,
-    ) -> bool {
+        text_color: egui::Color32,
+    ) -> (bool, Option<usize>) {
         if tools.width() <= 0. {
-            return false;
+            return (false, None);
         }
         let height = controls::field_height(ui, theme);
         let width = tools.width().min(height);
-        let center = egui::pos2(tools.right() - width / 2., tools.center().y);
-        let rect = egui::Rect::from_center_size(center, egui::vec2(width, height));
-        let response = ui
-            .interact(
-                rect,
-                ui.scope_id().with(("title-action", self.action)),
-                egui::Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let hovered = response.hovered();
-        if controls::button_activated(&response) {
+        let mut cursor_right = tools.right();
+        let center_y = tools.center().y;
+        let rect = Rect::from_center_size(
+            egui::pos2(cursor_right - width / 2., center_y),
+            egui::vec2(width, height),
+        );
+        let (mut hovered, activated) = show_title_button(
+            ui,
+            theme,
+            rect,
+            opacity,
+            ("title-action", self.action),
+            TitleTool {
+                icon: self.action,
+                label: self.action_label,
+                active: self.active,
+                badge: self.badge,
+            },
+            theme.danger_color,
+        );
+        if activated {
             self.active = !self.active;
         }
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::Button,
-                ui.is_enabled(),
-                self.active,
-                self.action_label,
-            )
-        });
-        let mut tools_painter = ui.painter().clone();
-        tools_painter.multiply_opacity(opacity);
-        controls::tool_background(&tools_painter, theme, rect, &response, self.active);
-        let color = if self.active || response.hovered() {
-            theme.icon_color
-        } else {
-            theme.text_color
-        };
-        self.action
-            .paint(&tools_painter, center, controls::TOOL_ICON_SIZE, color);
-        if self.badge {
-            let offset = controls::TOOL_ICON_SIZE / 2.;
-            let dot = center + egui::vec2(offset, -offset);
-            tools_painter.circle_filled(dot, 5., theme.surface_color);
-            tools_painter.circle_filled(dot, 3.6, theme.danger_color);
+        cursor_right -= width;
+
+        let mut toggled = None;
+        if !self.tools.is_empty() && cursor_right - tools.left() > INLINE_GAP * 2. + 1. {
+            let divider_x = cursor_right - INLINE_GAP;
+            ui.painter().vline(
+                divider_x,
+                center_y - 9.0..=center_y + 9.0,
+                egui::Stroke::new(1., text_color.gamma_multiply(0.14)),
+            );
+            cursor_right = divider_x - INLINE_GAP;
+            for (index, tool) in self.tools.iter().enumerate().rev() {
+                if cursor_right - tools.left() < height * 0.5 {
+                    break;
+                }
+                let w = (cursor_right - tools.left()).min(height);
+                let tool_rect = Rect::from_center_size(
+                    egui::pos2(cursor_right - w / 2., center_y),
+                    egui::vec2(w, height),
+                );
+                let (h, clicked) = show_title_button(
+                    ui,
+                    theme,
+                    tool_rect,
+                    opacity,
+                    ("title-tool", index, tool.icon),
+                    *tool,
+                    theme.icon_color,
+                );
+                hovered |= h;
+                if clicked {
+                    toggled = Some(index);
+                }
+                cursor_right -= w + INLINE_GAP;
+            }
         }
-        response.on_hover_text(if self.active {
-            tr!(window.close_panel, title = self.action_label)
-        } else {
-            self.action_label.to_owned()
-        });
-        hovered
+        (hovered, toggled)
     }
+}
+
+fn show_title_button(
+    ui: &egui::Ui,
+    theme: &ThemeConfig,
+    rect: Rect,
+    opacity: f32,
+    id_salt: impl egui::AsIdSalt,
+    tool: TitleTool<'_>,
+    badge_color: egui::Color32,
+) -> (bool, bool) {
+    let TitleTool {
+        icon,
+        label,
+        active,
+        badge,
+    } = tool;
+    let response = ui
+        .interact(rect, ui.scope_id().with(id_salt), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    let activated = controls::button_activated(&response);
+    let selected = if activated { !active } else { active };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let mut tools_painter = ui.painter().clone();
+    tools_painter.multiply_opacity(opacity);
+    controls::tool_background(&tools_painter, theme, rect, &response, selected);
+    let color = if selected || hovered {
+        theme.icon_color
+    } else {
+        theme.text_color
+    };
+    let center = rect.center();
+    icon.paint(&tools_painter, center, controls::TOOL_ICON_SIZE, color);
+    if badge {
+        let offset = controls::TOOL_ICON_SIZE / 2.;
+        let dot = center + egui::vec2(offset, -offset);
+        tools_painter.circle_filled(dot, 5., theme.surface_color);
+        tools_painter.circle_filled(dot, 3.6, badge_color);
+    }
+    response.on_hover_text(if selected {
+        tr!(window.close_panel, title = label)
+    } else {
+        label.to_owned()
+    });
+    (hovered, activated)
 }

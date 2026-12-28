@@ -1016,3 +1016,427 @@ fn port_selector_defaults_to_first_available_port_and_shows_empty_without_device
     assert!(screen.node(tr!(port.empty)).is_some());
     assert!(screen.node("COM3").is_none());
 }
+
+#[test]
+fn multi_rule_filter_matches_body_only_and_supports_hex_and_regex() {
+    use super::records::filter::{FilterCombine, FilterRule};
+
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, None),
+        ..Default::default()
+    };
+    let now = Local::now();
+    events.data(CaptureDirection::Tx, now, b"AT+VER?\r\n", Some((1, true)));
+    events.data(CaptureDirection::Rx, now, b"[SENSOR] temp=36.4C\r\n", None);
+    events.data(CaptureDirection::Rx, now, b"[SENSOR] temp=36.5C\r\n", None);
+    events.data(CaptureDirection::Rx, now, b"[ERROR] timeout\r\n", None);
+    t.handle_background_events(&app);
+
+    let stamped = SerialPreferences {
+        show_timestamp: true,
+        ..Default::default()
+    };
+    t.records.refresh_rx_display(stamped);
+
+    // Body-only: searching ">>>" or timestamp brackets should not match prefix/timestamp.
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: ">>>".into(),
+    }]);
+    assert!(t.records.visible_texts(stamped).is_empty());
+
+    // Multi-rule OR + exclude: SENSOR or ERROR, excluding 36.4
+    t.records.filter_mut().set_rules(vec![
+        FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: "sensor".into(),
+        },
+        FilterRule {
+            id: 2,
+            enabled: true,
+            exclude: false,
+            query: "ERROR".into(),
+        },
+        FilterRule {
+            id: 3,
+            enabled: true,
+            exclude: true,
+            query: "36.4".into(),
+        },
+    ]);
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::Any, false, false, true);
+    let shown = t.records.visible_texts(stamped);
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].ends_with("[SENSOR] temp=36.5C"));
+    assert!(shown[1].ends_with("[ERROR] timeout"));
+
+    // Match case enabled: lowercase "sensor" no longer matches "[SENSOR]"
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::Any, true, false, true);
+    let shown = t.records.visible_texts(stamped);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].ends_with("[ERROR] timeout"));
+
+    // Combine All: require both "SENSOR" and "36.5"
+    t.records.filter_mut().set_rules(vec![
+        FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: "SENSOR".into(),
+        },
+        FilterRule {
+            id: 2,
+            enabled: true,
+            exclude: false,
+            query: "36.5".into(),
+        },
+    ]);
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::All, true, false, true);
+    let shown = t.records.visible_texts(stamped);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].ends_with("[SENSOR] temp=36.5C"));
+
+    // Regex mode + invalid regex tolerance: invalid rule records error and does not block valid rule
+    t.records.filter_mut().set_rules(vec![
+        FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: r"temp=\d+\.\d+".into(),
+        },
+        FilterRule {
+            id: 2,
+            enabled: true,
+            exclude: false,
+            query: "[invalid".into(),
+        },
+    ]);
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::Any, false, true, true);
+    assert!(t.records.filter_mut().rule_errors(DisplayMode::Ascii)[0].is_none());
+    assert!(t.records.filter_mut().rule_errors(DisplayMode::Ascii)[1].is_some());
+    assert_eq!(t.records.visible_texts(stamped).len(), 2);
+
+    // HEX mode relaxed matching ("4154" matches "41 54 2B ...")
+    let hex_prefs = SerialPreferences {
+        receive_format: DisplayMode::Hex,
+        show_timestamp: false,
+        ..Default::default()
+    };
+    t.records.refresh_rx_display(hex_prefs);
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "4154".into(),
+    }]);
+    t.records
+        .filter_mut()
+        .set_options(FilterCombine::Any, false, false, true);
+    let shown = t.records.visible_texts(hex_prefs);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].starts_with(">>> 41 54"));
+
+    // Highlight range calculation skips prefix and merges overlapping hits
+    let mut ranges = Vec::new();
+    let first = t.records.lines()[0].clone();
+    t.records
+        .filter_mut()
+        .collect_highlights(&first, DisplayMode::Hex, &mut ranges);
+    assert_eq!(ranges, vec![4..9]);
+}
+
+#[test]
+fn filter_works_while_paused_copies_only_matches_and_tracks_drawer_badge() {
+    use super::records::filter::FilterRule;
+
+    let mut screen = TestUi::new();
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Open, rx, None),
+        ..Default::default()
+    };
+    let mut layout = Terminal::layout();
+    let theme = ThemeConfig::default();
+    let mut prefs = SerialPreferences::default();
+    let now = Local::now();
+    events.data(CaptureDirection::Rx, now, b"alpha\nbeta\ngamma\n", None);
+    t.handle_background_events(&app);
+    t.records.refresh_rx_display(prefs);
+
+    // Pause display, then open filter via Ctrl+F and filter for "beta"
+    t.records.set_paused(true, prefs);
+    events.data(CaptureDirection::Rx, now, b"beta-new\n", None);
+    t.handle_background_events(&app);
+
+    let ctrl_f = Event::Key {
+        key: Key::F,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    screen.frame(vec![ctrl_f], |ui| {
+        theme.apply(ui);
+        t.show_content(
+            ui,
+            &theme,
+            &app,
+            &mut layout,
+            &mut prefs,
+            &Default::default(),
+        );
+    });
+    assert!(t.title_tools()[0].active);
+    assert!(!t.title_tools()[0].badge);
+    // Filter starts empty until the user clicks "Add rule".
+    assert!(screen.node(tr!(filter.include)).is_none());
+    assert!(screen.node(tr!(filter.add_rule)).is_some());
+
+    // Clicking "Add rule" adds one rule, clicking mode toggles include/exclude, and removing empties the list.
+    for event in [Some(screen.click(tr!(filter.add_rule))), None] {
+        screen.frame(event.into_iter().collect(), |ui| {
+            theme.apply(ui);
+            t.show_content(
+                ui,
+                &theme,
+                &app,
+                &mut layout,
+                &mut prefs,
+                &Default::default(),
+            );
+        });
+    }
+    assert!(screen.node(tr!(filter.include)).is_some());
+    for event in [Some(screen.click(tr!(filter.include))), None] {
+        screen.frame(event.into_iter().collect(), |ui| {
+            theme.apply(ui);
+            t.show_content(
+                ui,
+                &theme,
+                &app,
+                &mut layout,
+                &mut prefs,
+                &Default::default(),
+            );
+        });
+    }
+    assert!(screen.node(tr!(filter.exclude)).is_some());
+    for event in [Some(screen.click(tr!(filter.remove_rule))), None] {
+        screen.frame(event.into_iter().collect(), |ui| {
+            theme.apply(ui);
+            t.show_content(
+                ui,
+                &theme,
+                &app,
+                &mut layout,
+                &mut prefs,
+                &Default::default(),
+            );
+        });
+    }
+    assert!(screen.node(tr!(filter.exclude)).is_none());
+    assert!(screen.node(tr!(filter.include)).is_none());
+
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "beta".into(),
+    }]);
+    // While paused, only the frozen "beta" matches, not the unrefreshed "beta-new".
+    assert_eq!(t.records.visible_texts(prefs), vec!["beta"]);
+
+    // Closing filter drawer while a rule is active turns on the title bar badge.
+    t.toggle_title_tool(0);
+    assert!(!t.title_tools()[0].active);
+    assert!(t.title_tools()[0].badge);
+
+    // Copy action copies only filtered rows.
+    screen.frame(vec![], |ui| {
+        theme.apply(ui);
+        t.show_content(
+            ui,
+            &theme,
+            &app,
+            &mut layout,
+            &mut prefs,
+            &Default::default(),
+        );
+    });
+    let copy_event = screen.click(tr!(records.copy));
+    let commands = screen.frame(vec![copy_event], |ui| {
+        theme.apply(ui);
+        t.show_content(
+            ui,
+            &theme,
+            &app,
+            &mut layout,
+            &mut prefs,
+            &Default::default(),
+        );
+    });
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c, OutputCommand::CopyText(text) if text == "beta")));
+
+    // Non-matching query displays the no-match empty state.
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "zzz".into(),
+    }]);
+    screen.frame(vec![], |ui| {
+        theme.apply(ui);
+        t.show_content(
+            ui,
+            &theme,
+            &app,
+            &mut layout,
+            &mut prefs,
+            &Default::default(),
+        );
+    });
+    assert!(screen.node(tr!(filter.no_match)).is_some());
+
+    // Resuming picks up "beta-new" incrementally when filter matches it.
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "beta".into(),
+    }]);
+    t.records.set_paused(false, prefs);
+    assert_eq!(t.records.visible_texts(prefs), vec!["beta", "beta-new"]);
+}
+
+#[test]
+fn resuming_filtered_display_uses_the_new_rows_on_the_first_frame() {
+    use super::records::filter::FilterRule;
+
+    let (app, _notices) = crate::core::events::record_notices();
+    let theme = ThemeConfig::default();
+    let now = Local::now();
+    // Evict the original packet. The old index can be out of bounds or point to a non-match.
+    for (first, expected) in [
+        (b"x".as_slice(), tr!(filter.no_match)),
+        (b"hit-new\n", "hit-new"),
+    ] {
+        let mut screen = TestUi::new();
+        let mut prefs = SerialPreferences::default();
+        let mut records = Records::default();
+        records.record(
+            CaptureDirection::Rx,
+            now,
+            b"other\nhit-old\n".to_vec(),
+            None,
+        );
+        records.refresh_rx_display(prefs);
+        records.filter_mut().set_rules(vec![FilterRule {
+            id: 1,
+            enabled: true,
+            exclude: false,
+            query: "hit".into(),
+        }]);
+        records.set_paused(true, prefs);
+        records.record(CaptureDirection::Rx, now, first.to_vec(), None);
+        for _ in 1..5000 {
+            records.record(CaptureDirection::Rx, now, vec![b'x'], None);
+        }
+        let mut draw = |ui: &mut egui::Ui| {
+            theme.apply(ui);
+            records.show(true, ui, &theme, &app, &mut prefs);
+        };
+        screen.frame(vec![], &mut draw);
+        assert!(screen.node("hit-old").is_some());
+        let resume = screen.click(tr!(records.resume));
+        screen.frame(vec![resume], &mut draw);
+        assert!(screen.node(expected).is_some());
+        assert!(!records.paused());
+        assert_eq!(records.lines().len(), if first == b"x" { 1 } else { 2 });
+        assert_eq!(
+            records.totals(),
+            ((b"other\nhit-old\n".len() + first.len() + 4999) as u64, 0)
+        );
+    }
+}
+
+#[test]
+fn filter_panel_edits_update_records_and_header_in_the_same_frame() {
+    use super::records::filter::FilterRule;
+
+    let mut screen = TestUi::new();
+    let (app, _notices) = crate::core::events::record_notices();
+    let (events, rx) = serial::event_channel(Wake::default());
+    let mut t = Terminal {
+        connection: Connection::mock(ConnectionState::Closed, rx, None),
+        ..Default::default()
+    };
+    let mut layout = Terminal::layout();
+    let theme = ThemeConfig::default();
+    let mut prefs = SerialPreferences::default();
+    events.data(CaptureDirection::Rx, Local::now(), b"alpha\nbeta\n", None);
+    t.handle_background_events(&app);
+    t.records.refresh_rx_display(prefs);
+    t.records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "beta".into(),
+    }]);
+    t.open_filter();
+
+    let mut step = |screen: &mut TestUi, t: &mut Terminal, events: Vec<Event>| {
+        screen.frame(events, |ui| {
+            theme.apply(ui);
+            t.show_content(
+                ui,
+                &theme,
+                &app,
+                &mut layout,
+                &mut prefs,
+                &Default::default(),
+            );
+        });
+    };
+
+    step(&mut screen, &mut t, vec![]);
+    assert!(screen.node("alpha").is_none());
+    assert!(screen.node("beta").is_some());
+    assert!(screen.node("1 / 2").is_some());
+
+    // Disabling the only active rule must immediately reveal "alpha" and hide the match count
+    // without leaving a stale frame on screen.
+    let toggle = screen.click(tr!(filter.toggle_rule));
+    step(&mut screen, &mut t, vec![toggle]);
+    assert!(screen.node("alpha").is_some());
+    assert!(screen.node("1 / 2").is_none());
+
+    // Re-enabling must immediately filter "alpha" back out and restore "1 / 2".
+    let toggle = screen.click(tr!(filter.toggle_rule));
+    step(&mut screen, &mut t, vec![toggle]);
+    assert!(screen.node("alpha").is_none());
+    assert!(screen.node("1 / 2").is_some());
+
+    // Collapsing the drawer must hide the filter panel immediately in the same frame.
+    let collapse = screen.click(tr!(filter.collapse));
+    step(&mut screen, &mut t, vec![collapse]);
+    assert!(screen.node(tr!(filter.collapse)).is_none());
+    assert!(!t.title_tools()[0].active);
+    assert!(t.title_tools()[0].badge);
+}

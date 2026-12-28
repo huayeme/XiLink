@@ -138,6 +138,7 @@ impl eframe::App for MyApp {
         }
         let logging = self.config.get().runtime_log_enabled;
         let theme = &ThemeConfig::for_appearance(self.config.get().appearance);
+        let title_tools = self.terminal.title_tools();
         let title = TitleBar {
             name: env!("CARGO_BIN_NAME"),
             icon: Icon::Original(include_str!("static/icons/XiLink.svg")),
@@ -145,6 +146,7 @@ impl eframe::App for MyApp {
             action_label: tr!(settings.title),
             badge: self.settings.update_available(),
             active: self.settings.is_open(),
+            tools: &title_tools,
         };
         self.window.show(
             root,
@@ -153,6 +155,9 @@ impl eframe::App for MyApp {
             title,
             |ui, content| {
                 self.settings.set_open(content.action_active);
+                if let Some(index) = content.toggled_tool {
+                    self.terminal.toggle_title_tool(index);
+                }
                 let (main, status) = controls::split_status_bar(content.rect, theme);
                 content.region(ui, main, !self.settings.is_open(), |ui| {
                     crate::modules::serial_controls(&mut self.config, |prefs, capture| {

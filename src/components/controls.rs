@@ -4,6 +4,7 @@ pub use about::{action_row, bullet, product_identity, settings_card, version_row
 mod buttons;
 mod data;
 mod fields;
+mod filter;
 mod forms;
 mod input;
 mod labels;
@@ -23,6 +24,7 @@ pub use fields::{
     barless_scroll_area, path_field, scroll_area, validation_message, vertical_scroll_area,
     TextField,
 };
+pub use filter::{filter_choice_row, filter_rule_row, FilterRuleOutcome, FilterRuleProps};
 pub use forms::{
     divider, form_divider, form_group, form_heading, form_row, positive_number_row, switch_row,
     CompactForm, NumberEdit,

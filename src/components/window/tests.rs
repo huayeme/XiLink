@@ -39,6 +39,7 @@ fn frame(
             action_label: "Settings",
             badge: false,
             active: false,
+            tools: &[],
         };
         window.show(ui, &ThemeConfig::default(), true, title, |_, _| {});
     });
@@ -144,6 +145,7 @@ fn dragging_fades_text_without_copying_its_layout() {
             opacity: 0.5,
             overlay: egui::Color32::BLACK,
             action_active: false,
+            toggled_tool: None,
         };
         let color = egui::Color32::WHITE;
         let galley =
@@ -208,6 +210,7 @@ fn only_enabled_drag_changes_opacity_in_both_themes() {
                         action_label: "Settings",
                         badge: false,
                         active: false,
+                        tools: &[],
                     };
                     window.show(ui, &theme, enabled, title, |ui, content| {
                         assert!(content.rect.is_positive());
@@ -223,4 +226,70 @@ fn only_enabled_drag_changes_opacity_in_both_themes() {
             assert_eq!(opacity[29], 1.);
         }
     }
+}
+
+#[test]
+fn title_bar_tools_toggle_independently_of_settings() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut window = Window {
+        init_frames: 2,
+        ..Default::default()
+    };
+    let mut toggled = None;
+    let mut settings_open = false;
+    let mut run = |events, active: bool| {
+        toggled = None;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen()),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let tools = [TitleTool {
+                    icon: Icon::Filter,
+                    label: "Filter",
+                    badge: !active,
+                    active,
+                }];
+                let title = TitleBar {
+                    name: "XiLink",
+                    icon: Icon::Wave,
+                    action: Icon::Settings,
+                    action_label: "Settings",
+                    badge: false,
+                    active: settings_open,
+                    tools: &tools,
+                };
+                window.show(ui, &ThemeConfig::default(), true, title, |_, content| {
+                    settings_open = content.action_active;
+                    toggled = content.toggled_tool;
+                });
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    let tree = run(vec![], false);
+    let filter_node = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Filter"))
+        .expect("Filter title tool button");
+    let bounds = filter_node.1.bounds().unwrap();
+    let center = pos2(
+        ((bounds.x0 + bounds.x1) * 0.5) as f32,
+        ((bounds.y0 + bounds.y1) * 0.5) as f32,
+    );
+    run(
+        vec![
+            Event::PointerMoved(center),
+            button(center, true),
+            button(center, false),
+        ],
+        false,
+    );
+    assert_eq!(toggled, Some(0));
+    assert!(!settings_open);
 }

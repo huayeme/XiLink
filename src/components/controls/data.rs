@@ -294,7 +294,7 @@ impl DataEditor<'_> {
 }
 
 // Preserve one logical row and its scroll extent without shaping megabytes of offscreen text.
-fn visible_columns<'a>(ui: &Ui, font: &egui::FontId, text: &'a str) -> (f32, &'a str, f32) {
+fn visible_columns(ui: &Ui, font: &egui::FontId, text: &str) -> (f32, std::ops::Range<usize>, f32) {
     let clip = ui.clip_rect();
     let origin = ui.cursor().left();
     let left = f64::from((clip.left() - origin - 32.).max(0.));
@@ -306,7 +306,7 @@ fn visible_columns<'a>(ui: &Ui, font: &egui::FontId, text: &'a str) -> (f32, &'a
             let end = ((right / cell).ceil() as usize).min(text.len());
             return (
                 (cell * start as f64) as f32,
-                &text[start..end],
+                start..end,
                 (cell * text.len() as f64) as f32,
             );
         }
@@ -328,8 +328,63 @@ fn visible_columns<'a>(ui: &Ui, font: &egui::FontId, text: &'a str) -> (f32, &'a
                 offset = x;
             }
         }
-        (offset as f32, &text[start..end.max(start)], x as f32)
+        (offset as f32, start..end.max(start), x as f32)
     })
+}
+
+fn highlighted_job(
+    text: &str,
+    visible: std::ops::Range<usize>,
+    highlights: &[std::ops::Range<usize>],
+    font: egui::FontId,
+    color: egui::Color32,
+    t: &ThemeConfig,
+    row_h: f32,
+) -> egui::text::LayoutJob {
+    let shown = &text[visible.clone()];
+    if highlights.is_empty() {
+        let mut job = egui::text::LayoutJob::simple_singleline(shown.to_owned(), font, color);
+        job.first_row_min_height = row_h;
+        return job;
+    }
+    let is_dark = t.appearance == crate::Appearance::Dark;
+    let hl_bg = t
+        .icon_color
+        .gamma_multiply(if is_dark { 0.26 } else { 0.16 });
+    let hl_fg = if is_dark {
+        t.icon_color.lerp_to_gamma(egui::Color32::WHITE, 0.45)
+    } else {
+        t.icon_color.lerp_to_gamma(t.text_color, 0.25)
+    };
+    let normal = egui::text::TextFormat::simple(font.clone(), color);
+    let mark = egui::text::TextFormat {
+        font_id: font,
+        color: hl_fg,
+        background: hl_bg,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping::no_max_width(),
+        first_row_min_height: row_h,
+        ..Default::default()
+    };
+    let mut cursor = visible.start;
+    for range in highlights {
+        let start = range.start.max(cursor).min(visible.end);
+        let end = range.end.max(start).min(visible.end);
+        if start == end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        if start > cursor {
+            job.append(&text[cursor..start], 0., normal.clone());
+        }
+        job.append(&text[start..end], 0., mark.clone());
+        cursor = end;
+    }
+    if cursor < visible.end {
+        job.append(&text[cursor..visible.end], 0., normal);
+    }
+    job
 }
 
 pub struct DataView<K = ()> {
@@ -398,14 +453,26 @@ impl<K: Ord> DataView<K> {
         offset + delta * row_step
     }
 
-    pub fn show_keyed<T>(
+    pub fn show_keyed<'a, T>(
         &mut self,
         ui: &mut Ui,
         t: &ThemeConfig,
-        rows: &[T],
+        rows: &'a [T],
         auto_scroll: bool,
         key: impl Fn(&T) -> K,
-        line: impl Fn(&T) -> (&str, bool),
+        line: impl Fn(&'a T) -> (&'a str, bool),
+    ) {
+        self.show_keyed_highlighted(ui, t, rows, auto_scroll, key, |row, _| line(row));
+    }
+
+    pub fn show_keyed_highlighted<'a, T>(
+        &mut self,
+        ui: &mut Ui,
+        t: &ThemeConfig,
+        rows: &'a [T],
+        auto_scroll: bool,
+        key: impl Fn(&T) -> K,
+        line: impl Fn(&'a T, &mut Vec<std::ops::Range<usize>>) -> (&'a str, bool),
     ) {
         let area = ui.available_rect_before_wrap();
         let scroll_id = ui.make_persistent_id(egui::IdSalt::new(self.id));
@@ -447,21 +514,21 @@ impl<K: Ord> DataView<K> {
             let mut clip = ui.clip_rect();
             clip.max -= egui::Vec2::splat(f32::from(SCROLL_INSET));
             ui.shrink_clip_rect(clip);
+            let mut ranges = Vec::new();
             for row in &rows[visible] {
-                let (text, highlighted) = line(row);
+                ranges.clear();
+                let (text, highlighted) = line(row, &mut ranges);
                 if text.is_empty() {
                     ui.allocate_exact_size(egui::vec2(2., row_h), egui::Sense::hover());
                 } else {
                     let color = if highlighted { muted(t) } else { t.text_color };
                     let font = data_font(t);
-                    let (offset, shown, width) = if text.len() > 4096 {
+                    let (offset, span, width) = if text.len() > 4096 {
                         visible_columns(ui, &font, text)
                     } else {
-                        (0., text, 0.)
+                        (0., 0..text.len(), 0.)
                     };
-                    let mut job =
-                        egui::text::LayoutJob::simple_singleline(shown.to_owned(), font, color);
-                    job.first_row_min_height = row_h;
+                    let job = highlighted_job(text, span, &ranges, font, color, t, row_h);
                     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                     if width > 0. {
                         let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
