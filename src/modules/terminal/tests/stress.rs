@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn incremental_filter_agrees_with_full_replay_at_every_utf8_split() {
+    use super::records::filter::FilterRule;
+    use crate::modules::terminal_log::LogCache;
+
+    let now = Local::now();
+    let prefs = SerialPreferences {
+        receive_format: DisplayMode::Ascii,
+        show_timestamp: true,
+        ..Default::default()
+    };
+    for symbol in ["\u{e9}", "\u{4e2d}", "\u{1f31f}"] {
+        for split in 1..symbol.len() {
+            let (head, tail) = symbol.as_bytes().split_at(split);
+            for sent in [false, true] {
+                for query in [symbol, "\u{fffd}", "ok"] {
+                    let mut records = Records::default();
+                    records.filter_mut().set_rules(vec![FilterRule {
+                        id: 1,
+                        enabled: true,
+                        exclude: false,
+                        query: query.into(),
+                    }]);
+                    let check = |records: &mut Records| {
+                        records.refresh_rx_display(prefs);
+                        let (a, b) = records.packets();
+                        let replay = LogCache::default().render(
+                            a.iter().chain(b),
+                            prefs.receive_format,
+                            prefs.show_timestamp,
+                        );
+                        let expected: Vec<_> = replay
+                            .iter()
+                            .filter(|line| line.body().to_lowercase().contains(query))
+                            .map(LogLine::text)
+                            .collect();
+                        assert_eq!(
+                            records.visible_texts(prefs),
+                            expected,
+                            "symbol={symbol}, split={split}, sent={sent}, query={query}"
+                        );
+                    };
+                    let direction = |tx| {
+                        if tx {
+                            CaptureDirection::Tx
+                        } else {
+                            CaptureDirection::Rx
+                        }
+                    };
+                    records.record(
+                        direction(sent),
+                        now,
+                        [b"OK".as_slice(), head].concat(),
+                        sent.then_some((1, false)),
+                    );
+                    check(&mut records);
+                    records.record(
+                        direction(!sent),
+                        now,
+                        b"other\n".to_vec(),
+                        (!sent).then_some((2, true)),
+                    );
+                    check(&mut records);
+                    let frozen = records.visible_texts(prefs);
+                    records.set_paused(true, prefs);
+                    records.record(
+                        direction(sent),
+                        now,
+                        tail.to_vec(),
+                        sent.then_some((1, true)),
+                    );
+                    records.refresh_rx_display(prefs);
+                    assert_eq!(records.visible_texts(prefs), frozen);
+                    records.set_paused(false, prefs);
+                    check(&mut records);
+                    records.end_session();
+                    records.record(CaptureDirection::Rx, now, b"OK\n".to_vec(), None);
+                    check(&mut records);
+                    records.clear_records();
+                    check(&mut records);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn interleaved_utf8_completion_refreshes_earlier_matches() {
     use super::records::filter::FilterRule;
     let mut records = Records::default();

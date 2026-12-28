@@ -731,7 +731,12 @@ mod tests {
         let theme = ThemeConfig::default();
         let ctx = egui::Context::default();
         let mut sched = Schedule::default();
-        sched.set_items(vec![item(1, DisplayMode::Hex, &"AB ".repeat(4096), "100")]);
+        let command = "AB ".repeat(4096);
+        sched.set_items(
+            (1..=64)
+                .map(|i| item(i, DisplayMode::Hex, &command, "100"))
+                .collect(),
+        );
         let draw = |sched: &mut Schedule| {
             ctx.run_ui(Default::default(), |ui| {
                 theme.apply(ui);
@@ -740,7 +745,9 @@ mod tests {
             .textures_delta
             .clear();
         };
+        VALIDATIONS.set(0);
         draw(&mut sched);
+        assert_eq!(VALIDATIONS.get(), 64);
         VALIDATIONS.set(0);
         draw(&mut sched);
         assert_eq!(VALIDATIONS.get(), 0);
@@ -931,6 +938,62 @@ mod tests {
             sched.header_progress(),
             Some(tr!(schedule.progress_count, sent = 0))
         );
+    }
+
+    #[test]
+    fn simulated_schedule_respects_each_interval_and_queue_bound() {
+        for count in [1, 2, 64] {
+            let (app, notices) = crate::core::events::record_notices();
+            let (tx, requests) = flume::bounded(2);
+            let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+            let mut sched = Schedule::default();
+            let interval = |i: usize| [10, 97, 250][i % 3];
+            sched.set_items(
+                (0..count)
+                    .map(|i| ScheduleItem {
+                        id: i as u64 + 1,
+                        ..ScheduleItem::command(&i.to_string(), &interval(i).to_string(), "4")
+                    })
+                    .collect(),
+            );
+            let mut now = Instant::now();
+            sched.start(now, &conn, &app);
+            let id = sched.active_run_id().unwrap();
+            let mut earliest = vec![now; count];
+            let mut sent = vec![0; count];
+            for step in 0..4 * count {
+                let delay = sched.tick(now, &conn, &app);
+                if requests.is_empty() {
+                    now += delay.expect("outstanding commands require a wakeup");
+                    sched.tick(now, &conn, &app);
+                }
+                let req = requests.try_recv().unwrap();
+                let i: usize = std::str::from_utf8(&req.bytes).unwrap().parse().unwrap();
+                assert!(now >= earliest[i], "early dispatch of {i} at step {step}");
+                now += Duration::from_millis([0, 9, 90, 300][step % 4]);
+                req.start_write(now);
+                earliest[i] = now + Duration::from_millis(interval(i));
+                sent[i] += 1;
+                // Repeated polls before drain must not accumulate duplicate work.
+                for _ in 0..3 {
+                    now += Duration::from_millis([1, 4, 83][step % 3]);
+                    sched.tick(now, &conn, &app);
+                    let run = sched.active.as_ref().unwrap();
+                    assert!(run.queued.len() < count);
+                    let mut seen = vec![false; count];
+                    seen[i] = true;
+                    for &index in &run.queued {
+                        assert!(!std::mem::replace(&mut seen[index], true));
+                    }
+                    assert!(requests.is_empty());
+                }
+                sched.record_drained(id, now, &app);
+            }
+            assert_eq!(sent, vec![4; count]);
+            assert!(!sched.is_running() && !sched.awaiting_result());
+            assert!(!notices.try_recv().unwrap().is_error);
+            assert!(notices.is_empty());
+        }
     }
 
     #[test]

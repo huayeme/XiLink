@@ -34,6 +34,8 @@ struct MatchRow<'a> {
     line: &'a LogLine,
     ascii: Vec<u8>,
     unicode: Option<String>,
+    #[cfg(test)]
+    folded_bytes: usize,
 }
 
 impl MatchRow<'_> {
@@ -56,6 +58,10 @@ impl MatchRow<'_> {
             self.ascii.clear();
             self.ascii.extend_from_slice(&raw[start..end]);
             self.ascii.make_ascii_lowercase();
+            #[cfg(test)]
+            {
+                self.folded_bytes += self.ascii.len();
+            }
             if finder.find(&self.ascii).is_some() {
                 return true;
             }
@@ -255,6 +261,8 @@ impl CompiledFilter {
             line,
             ascii: Vec::new(),
             unicode: None,
+            #[cfg(test)]
+            folded_bytes: 0,
         };
         if self.excludes.iter().any(|rule| rule.matches(&mut row)) {
             return false;
@@ -725,6 +733,63 @@ mod tests {
         filter.set_options(FilterCombine::Any, false, regex, true);
         assert!(filter.is_filtering(mode));
         filter
+    }
+
+    #[test]
+    fn ascii_search_bounds_work_and_scratch_space_on_repeated_prefixes() {
+        let data = vec![b'A'; 1024 * 1024];
+        let record = line(&data, DisplayMode::Ascii);
+        for len in [1, 16, 1024, 8191, 8192, 8193, 32768] {
+            let mut row = MatchRow {
+                line: &record,
+                ascii: Vec::new(),
+                unicode: None,
+                folded_bytes: 0,
+            };
+            let query = format!("{}B", "A".repeat(len));
+            let matcher = compile_matcher(&query, DisplayMode::Ascii, false, false)
+                .unwrap()
+                .unwrap();
+            assert!(!matcher.matches(&mut row));
+            assert!(
+                (data.len()..=2 * data.len()).contains(&row.folded_bytes),
+                "prefix={len}, folded={}",
+                row.folded_bytes
+            );
+            assert!(
+                row.ascii.capacity() <= 2 * 8192.max(query.len()),
+                "prefix={len}, scratch={}",
+                row.ascii.capacity()
+            );
+        }
+    }
+
+    #[test]
+    fn distinct_dense_rules_share_one_frame_budget() {
+        let mode = DisplayMode::Ascii;
+        let data = format!("{}B", "A".repeat(511)).repeat(32);
+        let record = line(data.as_bytes(), mode);
+        // Vary the rules so deduplication cannot turn this into a single search.
+        let queries: Vec<_> = (1..=64).map(|n| format!("{}B", "A".repeat(n))).collect();
+        let refs: Vec<_> = queries.iter().map(String::as_str).collect();
+        let mut f = filter(&refs, false, mode);
+        assert_eq!(f.compiled.includes.len(), 64);
+        assert!(f.matches(&record, mode));
+        let mut hl = f.highlighter(mode);
+        assert!(hl.remaining_bytes <= 512 * 1024);
+        assert!(hl.remaining_ranges <= 4096);
+        let mut ranges = Vec::new();
+        let mut total = 0;
+        for _ in 0..64 {
+            ranges.clear();
+            hl.collect(&record, 5000..9096, &mut ranges);
+            total += ranges.len();
+            assert!(hl.mask.capacity() <= 4096);
+        }
+        assert!(total > 0 && total <= 4096);
+        assert_eq!(hl.remaining_bytes, 0);
+        assert!(ranges.is_empty());
+        assert!(f.matches(&record, mode));
     }
 
     #[test]

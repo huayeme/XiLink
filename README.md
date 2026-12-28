@@ -117,11 +117,13 @@ cargo build --locked --release --bin XiLink
 ## 回归测试
 
 ```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP "xilink-build"
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo test --locked --workspace --release
+./scripts/check-regressions.ps1
 ```
+
+[回归脚本](scripts/check-regressions.ps1)与 Windows CI 共用，依次运行整个工作区的 Debug 和 Release 测试。两个配置都必须实际通过[必测清单](scripts/required-tests.txt)中的每一项。用例被删除、忽略或未编译时检查失败，发布流程也会停止。重命名必测用例时同步更新清单。
 
 可用 `cargo test --locked --bin XiLink file_safety` 单独运行文件保护测试。测试会对比操作前后的目录结构、文件内容、修改时间和只读属性，检查是否出现未预期的新增、删除或改写。
 
