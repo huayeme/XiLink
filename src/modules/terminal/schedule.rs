@@ -231,7 +231,9 @@ impl Schedule {
     }
 
     pub(super) fn stop(&mut self) {
-        self.active = None;
+        if let Some(in_flight) = self.active.take().and_then(|run| run.in_flight) {
+            in_flight.progress.cancel_if_unstarted();
+        }
     }
 
     pub(super) fn tick(

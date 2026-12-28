@@ -2,6 +2,7 @@ use super::*;
 use crate::core::config::{DisplayMode, SerialPreferences};
 use crate::core::events::Notices;
 use crate::core::TestDir;
+use crate::modules::terminal::schedule::{Schedule, ScheduleItem};
 use crate::modules::terminal::{Draft, Terminal};
 use eframe::egui;
 use std::cell::Cell;
@@ -35,6 +36,7 @@ struct Port {
     close_on_idle: bool,
     polls: Cell<usize>,
     probes: Option<Sender<()>>,
+    on_output_check: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 // Button-driven tests must never open an OS device, even if validation regresses.
@@ -102,6 +104,9 @@ impl SerialIo for Port {
     }
 
     fn output_queued(&self) -> io::Result<u32> {
+        if let Some(check) = &self.on_output_check {
+            check(self.tx.len());
+        }
         Ok(self.queued.borrow_mut().pop_front().unwrap_or(0))
     }
 }
@@ -254,7 +259,7 @@ fn a_send_timeout_leaves_the_draft_and_reception_active() {
     let prefs = SerialPreferences::default();
     terminal.draft.send_data(&terminal.connection, &app, prefs);
     let request = requests.try_recv().unwrap();
-    request.accepted.store(1, Ordering::Relaxed);
+    request.state.accepted.store(1, Ordering::Relaxed);
     terminal.draft.replace_draft("next".into());
     events.control(BackgroundEvent::SendFailed(
         SendOrigin::Manual,
@@ -306,10 +311,10 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
     ] {
         let (tx, requests) = flume::bounded(1);
         let (events, receiver) = event_channel(Wake::default());
-        let progress = Arc::new(AtomicUsize::new(0));
+        let progress = SendProgress::default();
         tx.send(SendRequest {
             bytes: vec![1, 2, 3],
-            accepted: progress.clone(),
+            state: progress.0.clone(),
             origin: SendOrigin::Manual,
         })
         .unwrap();
@@ -332,7 +337,7 @@ fn blocked_zero_and_undrained_writes_never_confirm_success() {
             ),
             None
         );
-        assert_eq!(progress.load(Ordering::Relaxed), accepted);
+        assert_eq!(progress.accepted(), accepted);
         let (queue, ..) = receiver.take();
         assert_eq!(
             queue
@@ -392,7 +397,7 @@ fn close_drains_pending_input_even_if_the_display_is_overloaded() {
     let (tx, requests) = flume::bounded(1);
     tx.send(SendRequest {
         bytes: vec![1],
-        accepted: Arc::default(),
+        state: Arc::default(),
         origin: SendOrigin::Manual,
     })
     .unwrap();
@@ -466,7 +471,7 @@ fn separate_sends_are_confirmed_in_order_only_after_output_drains() {
     for bytes in [b"ab", b"cd"] {
         tx.send(SendRequest {
             bytes: bytes.to_vec(),
-            accepted: Arc::default(),
+            state: Arc::default(),
             origin: SendOrigin::Manual,
         })
         .unwrap();
@@ -525,7 +530,7 @@ fn readable_capture_joins_partial_writes_only_within_one_send() {
     for bytes in [vec![0xC2, 0xA2], vec![0xC2], vec![0xA2]] {
         tx.send(SendRequest {
             bytes,
-            accepted: Arc::default(),
+            state: Arc::default(),
             origin: SendOrigin::Manual,
         })
         .unwrap();
@@ -885,7 +890,7 @@ fn send_timeout_keeps_the_session_open_for_the_next_request() {
         for bytes in [b"abc".as_slice(), b"d"] {
             tx.send(SendRequest {
                 bytes: bytes.to_vec(),
-                accepted: Arc::default(),
+                state: Arc::default(),
                 origin: SendOrigin::Manual,
             })
             .unwrap();
@@ -919,4 +924,124 @@ fn send_timeout_keeps_the_session_open_for_the_next_request() {
             1
         );
     }
+}
+
+fn scheduled_command(payload: &str) -> Schedule {
+    let mut schedule = Schedule::default();
+    schedule.set_items(vec![ScheduleItem {
+        id: 1,
+        enabled: true,
+        format: DisplayMode::Ascii,
+        payload: payload.into(),
+        interval_text: "100".into(),
+        repeat_text: "1".into(),
+    }]);
+    schedule
+}
+
+fn drain_requests(port: &mut Port, requests: &Receiver<SendRequest>, events: &EventSender) {
+    port.close_on_idle = true;
+    let control = port.stop.clone();
+    assert_eq!(
+        communicate(
+            port,
+            requests,
+            events,
+            &mut None,
+            &control,
+            2,
+            OUTPUT_STALL_TIMEOUT
+        ),
+        None
+    );
+}
+
+#[test]
+fn stop_scheduled_send_behind_manual_only_sends_manual() {
+    let (app, notices) = crate::core::events::record_notices();
+    let (tx, requests) = flume::bounded(2);
+    let (events, receiver) = event_channel(Wake::default());
+    let mut terminal = Terminal {
+        connection: Connection::mock(ConnectionState::Open, receiver, Some(tx)),
+        schedule: scheduled_command("AUTO"),
+        ..Default::default()
+    };
+    terminal
+        .draft
+        .send_bytes(&terminal.connection, &app, b"M".to_vec());
+    terminal
+        .schedule
+        .start(Instant::now(), &terminal.connection, &app);
+    assert_eq!(requests.len(), 2);
+    terminal.schedule.stop();
+    terminal.schedule.stop();
+    let mut port = Port::default();
+    drain_requests(&mut port, &requests, &events);
+    assert_eq!(port.tx, b"M");
+    terminal.handle_background_events(&app);
+    assert!(!terminal.draft.send_pending());
+    assert_eq!(terminal.records.totals().1, 1);
+    assert!(notices.is_empty());
+}
+
+#[test]
+fn stop_scheduled_send_after_dequeue_never_splits_a_frame() {
+    for (stop_at, expected) in [(0, &b""[..]), (2, &b"AUTO"[..])] {
+        let (app, _notices) = crate::core::events::record_notices();
+        let (tx, requests) = flume::bounded(2);
+        let (events, receiver) = event_channel(Wake::default());
+        let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+        let mut schedule = scheduled_command("AUTO");
+        schedule.start(Instant::now(), &conn, &app);
+        let id = schedule.active_run_id().unwrap();
+        let schedule = std::cell::RefCell::new(schedule);
+        let mut port = Port {
+            on_output_check: Some(Box::new(move |sent| {
+                if sent == stop_at {
+                    schedule.borrow_mut().stop();
+                }
+            })),
+            ..Default::default()
+        };
+        drain_requests(&mut port, &requests, &events);
+        assert_eq!(port.tx, expected);
+        let (queue, ..) = receiver.take();
+        if stop_at == 0 {
+            assert!(queue.is_empty());
+        } else {
+            assert!(
+                matches!(queue.back(), Some(BackgroundEvent::SendDrained(SendOrigin::Scheduled(run))) if *run == id)
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_scheduled_send_releases_queue_and_wakes_restarted_run() {
+    let (app, _notices) = crate::core::events::record_notices();
+    let (tx, requests) = flume::bounded(2);
+    let (wake, wakes) = flume::unbounded();
+    let (events, receiver) = event_channel(Wake::new(move |delay| {
+        let _ = wake.send(delay);
+    }));
+    let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+    let mut schedule = scheduled_command("AUTO");
+    for _ in 0..2 {
+        schedule.start(Instant::now(), &conn, &app);
+        schedule.stop();
+    }
+    schedule.start(Instant::now(), &conn, &app);
+    let current = schedule.active_run_id().unwrap();
+    let mut port = Port::default();
+    drain_requests(&mut port, &requests, &events);
+    assert!(port.tx.is_empty());
+    assert!(receiver.take().0.is_empty());
+    assert_eq!(wakes.try_recv().unwrap(), Duration::ZERO);
+    schedule.tick(Instant::now(), &conn, &app);
+    let mut port = Port::default();
+    drain_requests(&mut port, &requests, &events);
+    assert_eq!(port.tx, b"AUTO");
+    assert!(
+        matches!(receiver.take().0.back(), Some(BackgroundEvent::SendDrained(SendOrigin::Scheduled(run))) if *run == current)
+    );
 }

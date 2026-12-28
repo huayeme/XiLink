@@ -35,12 +35,26 @@ mod tests;
 #[cfg(test)]
 pub(super) use tests::open_device;
 
+#[derive(Default)]
+struct SendState {
+    accepted: AtomicUsize,
+    cancelled: AtomicBool,
+    control: Weak<Control>,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct SendProgress(Arc<AtomicUsize>);
+pub(super) struct SendProgress(Arc<SendState>);
 
 impl SendProgress {
     pub(super) fn accepted(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.accepted.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn cancel_if_unstarted(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        if let Some(control) = self.0.control.upgrade() {
+            control.signal.notify();
+        }
     }
 }
 
@@ -68,7 +82,7 @@ impl SendError {
 
 pub(super) struct SendRequest {
     pub(super) bytes: Vec<u8>,
-    accepted: Arc<AtomicUsize>,
+    state: Arc<SendState>,
     origin: SendOrigin,
 }
 
@@ -487,10 +501,13 @@ impl Connection {
             .current
             .as_ref()
             .ok_or(SendError::Unavailable(tr!(serial.disconnected)))?;
-        let progress = SendProgress::default();
+        let progress = SendProgress(Arc::new(SendState {
+            control: Arc::downgrade(&worker.control),
+            ..Default::default()
+        }));
         let request = SendRequest {
             bytes,
-            accepted: progress.0.clone(),
+            state: progress.0.clone(),
             origin,
         };
         match worker.requests.try_send(request) {
@@ -578,7 +595,7 @@ struct PendingWrite {
     transfer: u64,
     bytes: Vec<u8>,
     offset: usize,
-    accepted: Arc<AtomicUsize>,
+    state: Arc<SendState>,
     origin: SendOrigin,
     progress: Instant,
 }
@@ -749,14 +766,14 @@ fn communicate(
         if pending.is_none() {
             if let Ok(SendRequest {
                 bytes,
-                accepted,
+                state,
                 origin,
             }) = requests.try_recv()
             {
                 pending = Some(PendingWrite {
                     transfer: NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed),
                     bytes,
-                    accepted,
+                    state,
                     origin,
                     offset: 0,
                     progress: Instant::now(),
@@ -770,6 +787,14 @@ fn communicate(
                     return Some(tr!(serial.output_failed, error = error));
                 }
             };
+            // Stop can arrive after dequeue or while waiting for driver capacity.
+            // Once any byte is accepted, finish the frame to preserve its boundaries.
+            if write.offset == 0 && write.state.cancelled.load(Ordering::Acquire) {
+                pending = None;
+                // A restarted run may be waiting for queue space with no timer due.
+                events.wake.now();
+                continue;
+            }
             if queued < output_window {
                 let size = write_chunk.min((output_window - queued) as usize);
                 let end = (write.offset + size).min(write.bytes.len());
@@ -779,7 +804,7 @@ fn communicate(
                     Ok(count) => {
                         let bytes = &bytes[..count];
                         write.offset += count;
-                        write.accepted.store(write.offset, Ordering::Relaxed);
+                        write.state.accepted.store(write.offset, Ordering::Relaxed);
                         write.progress = Instant::now();
                         let finished = write.offset == write.bytes.len();
                         if !record_transfer(
