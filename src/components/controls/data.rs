@@ -5,6 +5,7 @@ use super::{
 use crate::theme::{data_font, line, muted, COMPACT_GAP, DATA_ROW_GAP, SCROLL_INSET};
 use crate::{Icon, ThemeConfig};
 use egui::{vec2, Align, Layout, Rect, Response, Sense, TextStyle, Ui, UiBuilder};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 mod draft;
@@ -294,8 +295,80 @@ impl DataEditor<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static MEASURED_CHARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Keep sparse byte/advance pairs only for visible, variable-width rows. A row
+// key identifies its starting position, not its contents (a stream can grow).
+const COLUMN_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const COLUMN_STRIDE: usize = 256;
+
+#[derive(Default)]
+struct Columns {
+    text: String,
+    stops: Vec<(usize, f64)>,
+    width: f64,
+}
+
+impl Columns {
+    fn cost(&self) -> usize {
+        self.text.capacity() + self.stops.capacity() * size_of::<(usize, f64)>()
+    }
+
+    fn visible(
+        &mut self,
+        text: &str,
+        left: f64,
+        right: f64,
+        mut advance: impl FnMut(char) -> f64,
+    ) -> (f32, Range<usize>, f32) {
+        if !text.starts_with(&self.text) {
+            *self = Self::default();
+        }
+        let prefix = self.text.len();
+        for (i, ch) in text[prefix..].char_indices() {
+            let at = prefix + i;
+            if self
+                .stops
+                .last()
+                .is_none_or(|&(prev, _)| at - prev >= COLUMN_STRIDE)
+            {
+                self.stops.push((at, self.width));
+            }
+            self.width += advance(ch);
+        }
+        if text.len() <= COLUMN_CACHE_BYTES {
+            self.text.push_str(&text[prefix..]);
+        }
+
+        let before = self.stops.partition_point(|&(_, x)| x < left);
+        let (block, mut offset) = self.stops[before.saturating_sub(1)];
+        let (mut start, mut end) = (block, block);
+        let mut x = offset;
+        for (i, ch) in text[block..].char_indices() {
+            if x >= right {
+                break;
+            }
+            end = block + i + ch.len_utf8();
+            x += advance(ch);
+            if x < left {
+                start = end;
+                offset = x;
+            }
+        }
+        (offset as f32, start..end, self.width as f32)
+    }
+}
+
 // Preserve one logical row and its scroll extent without shaping megabytes of offscreen text.
-fn visible_columns(ui: &Ui, font: &egui::FontId, text: &str) -> (f32, std::ops::Range<usize>, f32) {
+fn visible_columns(
+    ui: &Ui,
+    font: &egui::FontId,
+    text: &str,
+    columns: &mut Columns,
+) -> (f32, Range<usize>, f32) {
     let clip = ui.clip_rect();
     let origin = ui.cursor().left();
     let left = f64::from((clip.left() - origin - 32.).max(0.));
@@ -312,24 +385,15 @@ fn visible_columns(ui: &Ui, font: &egui::FontId, text: &str) -> (f32, std::ops::
             );
         }
 
-        let (mut start, mut end, mut offset) = (0, 0, 0.);
-        let mut x = 0.;
-        for (index, ch) in text.char_indices() {
-            let width = match ch {
+        columns.visible(text, left, right, |ch| {
+            #[cfg(test)]
+            MEASURED_CHARS.set(MEASURED_CHARS.get() + 1);
+            match ch {
                 '\t' => 4. * cell,
                 ' '..='~' => cell,
                 _ => f64::from(fonts.glyph_width(font, ch)),
-            };
-            if x < right {
-                end = index + ch.len_utf8();
             }
-            x += width;
-            if x < left {
-                start = index + ch.len_utf8();
-                offset = x;
-            }
-        }
-        (offset as f32, start..end.max(start), x as f32)
+        })
     })
 }
 
@@ -395,6 +459,8 @@ pub struct DataView<K = ()> {
     anchor: Option<(usize, K)>,
     reset_horizontal: bool,
     reset_scroll: bool,
+    columns: BTreeMap<K, Columns>,
+    metrics: Option<std::sync::Arc<egui::Galley>>,
 }
 
 impl DataView {
@@ -419,6 +485,8 @@ impl<K: Ord> DataView<K> {
             anchor: None,
             reset_horizontal: false,
             reset_scroll: false,
+            columns: BTreeMap::new(),
+            metrics: None,
         }
     }
 
@@ -520,6 +588,9 @@ impl<K: Ord> DataView<K> {
             clip.max -= egui::Vec2::splat(f32::from(SCROLL_INSET));
             ui.shrink_clip_rect(clip);
             let mut ranges = Vec::new();
+            let mut next = BTreeMap::new();
+            let mut remaining = COLUMN_CACHE_BYTES;
+            let mut measured = false;
             for row in &rows[visible] {
                 ranges.clear();
                 let (text, highlighted) = line(row);
@@ -529,7 +600,30 @@ impl<K: Ord> DataView<K> {
                     let color = if highlighted { muted(t) } else { t.text_color };
                     let font = data_font(t);
                     let (offset, span, width) = if text.len() > 4096 {
-                        visible_columns(ui, &font, text)
+                        if !measured {
+                            // egui replaces the sample on font, atlas or scale changes.
+                            let sample =
+                                ui.painter()
+                                    .layout_no_wrap("0".into(), font.clone(), t.text_color);
+                            if self
+                                .metrics
+                                .as_ref()
+                                .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &sample))
+                            {
+                                self.columns.clear();
+                            }
+                            self.metrics = Some(sample);
+                            measured = true;
+                        }
+                        let id = key(row);
+                        let mut columns = self.columns.remove(&id).unwrap_or_default();
+                        let result = visible_columns(ui, &font, text, &mut columns);
+                        let cost = columns.cost();
+                        if columns.text.len() == text.len() && cost <= remaining {
+                            remaining -= cost;
+                            next.insert(id, columns);
+                        }
+                        result
                     } else {
                         (0., 0..text.len(), 0.)
                     };
@@ -548,6 +642,7 @@ impl<K: Ord> DataView<K> {
                     }
                 }
             }
+            self.columns = next;
         });
         let offset = output.state.clamped_offset().y;
         let first = ((offset - f32::from(SCROLL_INSET)) / row_step).floor() as usize;

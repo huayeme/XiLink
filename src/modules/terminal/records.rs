@@ -24,7 +24,29 @@ struct FilteredView {
     mode: Option<DisplayMode>,
     scanned_len: usize,
     first_pos: Option<LogPosition>,
-    last_pos: Option<LogPosition>,
+    tails: [Option<Tail>; 2],
+}
+
+struct Tail {
+    index: usize,
+    position: LogPosition,
+    bytes: usize,
+}
+
+impl FilteredView {
+    fn reusable_prefix(&self, lines: &[LogLine]) -> usize {
+        // With append-only packets, only the last fragment in each direction
+        // can grow or lose an incomplete UTF-8 suffix to a later fragment.
+        let mut start = self.scanned_len.min(lines.len());
+        for tail in self.tails.iter().flatten() {
+            if !lines.get(tail.index).is_some_and(|line| {
+                line.position == tail.position && line.raw_bytes().len() == tail.bytes
+            }) {
+                start = start.min(tail.index);
+            }
+        }
+        start
+    }
 }
 
 pub(super) struct Records {
@@ -240,40 +262,34 @@ impl Records {
         let rev = self.filter.revision();
         let len = self.cached_rx_lines.len();
         let first_pos = self.cached_rx_lines.first().map(|l| l.position);
-        let can_append = self.filtered.mode == Some(mode)
+        let start = if self.filtered.mode == Some(mode)
             && self.filtered.revision == rev
             && self.filtered.first_pos == first_pos
-            && self.filtered.scanned_len <= len
-            && self
-                .filtered
-                .scanned_len
-                .checked_sub(1)
-                .map(|i| self.cached_rx_lines[i].position)
-                == self.filtered.last_pos;
-        if can_append {
-            // Re-check the last previously scanned row in case a streaming line grew.
-            let start = self.filtered.scanned_len.saturating_sub(1);
-            if self.filtered.indices.last() == Some(&start) {
-                self.filtered.indices.pop();
-            }
-            for index in start..len {
-                if self.filter.matches(&self.cached_rx_lines[index], mode) {
-                    self.filtered.indices.push(index);
-                }
-            }
+        {
+            self.filtered.reusable_prefix(&self.cached_rx_lines)
         } else {
-            self.filtered.indices.clear();
-            for index in 0..len {
-                if self.filter.matches(&self.cached_rx_lines[index], mode) {
-                    self.filtered.indices.push(index);
-                }
+            0
+        };
+        for tail in &mut self.filtered.tails {
+            tail.take_if(|row| row.index >= start);
+        }
+        let indices = &mut self.filtered.indices;
+        indices.truncate(indices.partition_point(|&i| i < start));
+        for index in start..len {
+            let line = &self.cached_rx_lines[index];
+            self.filtered.tails[usize::from(line.sent)] = Some(Tail {
+                index,
+                position: line.position,
+                bytes: line.raw_bytes().len(),
+            });
+            if self.filter.matches(line, mode) {
+                indices.push(index);
             }
         }
         self.filtered.revision = rev;
         self.filtered.mode = Some(mode);
         self.filtered.scanned_len = len;
         self.filtered.first_pos = first_pos;
-        self.filtered.last_pos = self.cached_rx_lines.last().map(|l| l.position);
     }
 
     pub(super) fn show_filter_panel(

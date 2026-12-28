@@ -12,6 +12,11 @@ use xilink_ui::{controls, Icon, ThemeConfig};
 
 pub(super) const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PayloadError {
     Utf8Limit,
@@ -120,6 +125,8 @@ impl Draft {
     }
 
     pub(super) fn validate_payload(content: &str, format: DisplayMode) -> Result<(), PayloadError> {
+        #[cfg(test)]
+        VALIDATIONS.set(VALIDATIONS.get() + 1);
         match format {
             DisplayMode::Ascii if content.len() > MAX_PAYLOAD_BYTES => Err(PayloadError::Utf8Limit),
             DisplayMode::Hex if content.len() > MAX_PAYLOAD_BYTES * 4 => {

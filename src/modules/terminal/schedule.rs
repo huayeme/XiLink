@@ -1,10 +1,11 @@
 use super::{
-    draft::Draft,
+    draft::{Draft, PayloadError},
     serial::{Connection, SendError, SendOrigin, SendProgress},
 };
 use crate::core::config::DisplayMode;
 use crate::core::events::Notices;
 use eframe::egui;
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
@@ -18,12 +19,44 @@ const DEFAULT_INTERVAL_MS: &str = "1000";
 
 #[derive(Clone, Debug)]
 pub(super) struct ScheduleItem {
-    pub(super) id: u64,
-    pub(super) enabled: bool,
+    id: u64,
+    enabled: bool,
     pub(super) format: DisplayMode,
-    pub(super) payload: String,
-    pub(super) interval_text: String,
-    pub(super) repeat_text: String,
+    payload: String,
+    interval_text: String,
+    repeat_text: String,
+    validation: OnceCell<Result<(), PayloadError>>,
+}
+
+impl ScheduleItem {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            enabled: true,
+            format: DisplayMode::Ascii,
+            payload: String::new(),
+            interval_text: DEFAULT_INTERVAL_MS.to_owned(),
+            repeat_text: String::new(),
+            validation: OnceCell::new(),
+        }
+    }
+
+    fn payload_error(&self) -> Option<&'static str> {
+        self.validation
+            .get_or_init(|| Draft::validate_payload(&self.payload, self.format))
+            .err()
+            .map(PayloadError::message)
+    }
+
+    #[cfg(test)]
+    pub(super) fn command(payload: &str, interval: &str, repeat: &str) -> Self {
+        Self {
+            payload: payload.into(),
+            interval_text: interval.into(),
+            repeat_text: repeat.into(),
+            ..Self::new(1)
+        }
+    }
 }
 
 struct ActiveTask {
@@ -146,14 +179,7 @@ impl Schedule {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.items.push(ScheduleItem {
-            id,
-            enabled: true,
-            format: DisplayMode::Ascii,
-            payload: String::new(),
-            interval_text: DEFAULT_INTERVAL_MS.to_owned(),
-            repeat_text: String::new(),
-        });
+        self.items.push(ScheduleItem::new(id));
         self.focus_item = Some(id);
     }
 
@@ -173,8 +199,8 @@ impl Schedule {
             if let Err(err) = parse_interval(&item.interval_text) {
                 return Some(err);
             }
-            if let Err(err) = Draft::validate_payload(&item.payload, item.format) {
-                return Some(err.message());
+            if let Some(err) = item.payload_error() {
+                return Some(err);
             }
         }
         if !enabled_any {
@@ -427,13 +453,14 @@ impl Schedule {
                         controls::divider(ui, t);
                         ui.add_space(controls::ROW_GAP - controls::INLINE_GAP);
                     }
-                    let interval_error = parse_interval(&item.interval_text).err();
-                    let payload_error = if item.payload.is_empty() {
-                        None
+                    let (interval_error, repeat_error, payload_error) = if running {
+                        (None, None, None)
                     } else {
-                        Draft::validate_payload(&item.payload, item.format)
-                            .err()
-                            .map(|err| err.message())
+                        (
+                            parse_interval(&item.interval_text).err(),
+                            parse_repeat(&item.repeat_text).err(),
+                            item.payload_error(),
+                        )
                     };
                     let send_once_disabled_hint = if running {
                         Some(tr!(schedule.running_locked))
@@ -442,15 +469,13 @@ impl Schedule {
                     } else if let Some(reason) = conn_unavailable {
                         Some(reason)
                     } else {
-                        Draft::validate_payload(&item.payload, item.format)
-                            .err()
-                            .map(|err| err.message())
+                        payload_error
                     };
                     let task = tasks.next_if(|task| task.item_index == index);
                     let progress_text = task.map(ActiveTask::progress);
                     let progress_counts =
                         task.and_then(|task| Some((task.sent_count, task.limit?)));
-                    let repeat_error = parse_repeat(&item.repeat_text).err();
+                    let payload_error = payload_error.filter(|_| !item.payload.is_empty());
                     let mut is_hex = item.format == DisplayMode::Hex;
                     let placeholder = if is_hex {
                         tr!(schedule.placeholder_hex)
@@ -497,6 +522,8 @@ impl Schedule {
                         DisplayMode::Ascii
                     };
                     if outcome.changed {
+                        // Revalidate before the footer reads this edit in the same frame.
+                        item.validation.take();
                         changed = true;
                     }
                     if outcome.submitted {
@@ -642,11 +669,8 @@ mod tests {
     fn item(id: u64, format: DisplayMode, payload: &str, interval: &str) -> ScheduleItem {
         ScheduleItem {
             id,
-            enabled: true,
             format,
-            payload: payload.into(),
-            interval_text: interval.into(),
-            repeat_text: String::new(),
+            ..ScheduleItem::command(payload, interval, "")
         }
     }
 
@@ -696,6 +720,35 @@ mod tests {
                 .clear();
             }
         }
+    }
+
+    #[test]
+    fn unchanged_commands_are_not_revalidated_on_repaint() {
+        use super::super::draft::VALIDATIONS;
+        let (app, _notices) = crate::core::events::record_notices();
+        let (tx, _requests) = flume::bounded(2);
+        let conn = Connection::mock(ConnectionState::Open, Default::default(), Some(tx));
+        let theme = ThemeConfig::default();
+        let ctx = egui::Context::default();
+        let mut sched = Schedule::default();
+        sched.set_items(vec![item(1, DisplayMode::Hex, &"AB ".repeat(4096), "100")]);
+        let draw = |sched: &mut Schedule| {
+            ctx.run_ui(Default::default(), |ui| {
+                theme.apply(ui);
+                sched.show_panel(ui, &theme, &conn, false, &app);
+            })
+            .textures_delta
+            .clear();
+        };
+        draw(&mut sched);
+        VALIDATIONS.set(0);
+        draw(&mut sched);
+        assert_eq!(VALIDATIONS.get(), 0);
+        sched.start(Instant::now(), &conn, &app);
+        assert!(sched.is_running());
+        VALIDATIONS.set(0);
+        draw(&mut sched);
+        assert_eq!(VALIDATIONS.get(), 0);
     }
 
     #[test]

@@ -928,14 +928,7 @@ fn send_timeout_keeps_the_session_open_for_the_next_request() {
 
 fn scheduled_command(payload: &str) -> Schedule {
     let mut schedule = Schedule::default();
-    schedule.set_items(vec![ScheduleItem {
-        id: 1,
-        enabled: true,
-        format: DisplayMode::Ascii,
-        payload: payload.into(),
-        interval_text: "100".into(),
-        repeat_text: "1".into(),
-    }]);
+    schedule.set_items(vec![ScheduleItem::command(payload, "100", "1")]);
     schedule
 }
 

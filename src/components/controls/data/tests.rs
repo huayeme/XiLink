@@ -533,6 +533,34 @@ fn full_size_hex_draft_reuses_layout_and_only_meshes_the_viewport() {
 }
 
 #[test]
+fn mixed_columns_follow_appends_and_replacements_at_the_same_key() {
+    let mut text = "a\t\u{4e2d}".repeat(4096);
+    let mut columns = Columns::default();
+    let advance = |ch| match ch {
+        '\t' => 4.,
+        'a' => 1.,
+        _ => 2.,
+    };
+    let (_, _, width) = columns.visible(&text, 0., 50., advance);
+    assert_eq!(width, 7. * 4096.);
+    text.push_str("aa");
+    let mut visits = 0;
+    let (offset, span, width) = columns.visible(&text, 28000.5, 28007., |ch| {
+        visits += 1;
+        advance(ch)
+    });
+    assert_eq!(offset, 28000.);
+    assert_eq!(&text[span], "a\t\u{4e2d}");
+    assert_eq!(width, 7. * 4096. + 2.);
+    assert!(visits < COLUMN_STRIDE + 8);
+    text.replace_range(..1, "\t");
+    let (_, _, replaced) = columns.visible(&text, 0., 50., advance);
+    assert_eq!(replaced, width + 3.);
+    assert!(columns.stops.len() <= text.len().div_ceil(COLUMN_STRIDE));
+    assert!(columns.cost() <= COLUMN_CACHE_BYTES);
+}
+
+#[test]
 fn a_single_long_record_only_lays_out_visible_columns() {
     let theme = ThemeConfig::default();
     for line in [
@@ -580,6 +608,13 @@ fn a_single_long_record_only_lays_out_visible_columns() {
         let first = frame(vec![]);
         assert!(first.starts_with("start"));
         assert!(first.len() < 2048, "laid out {} bytes", first.len());
+        MEASURED_CHARS.set(0);
+        assert_eq!(frame(vec![]), first);
+        assert!(
+            MEASURED_CHARS.get() < 1024,
+            "measured {}",
+            MEASURED_CHARS.get()
+        );
         frame(vec![
             egui::Event::PointerMoved(egui::pos2(120., 40.)),
             egui::Event::MouseWheel {
@@ -596,5 +631,13 @@ fn a_single_long_record_only_lays_out_visible_columns() {
         let last = frame(vec![]);
         assert!(last.ends_with("end"));
         assert!(last.len() < 2048);
+        if !text.is_ascii() {
+            ctx.set_pixels_per_point(1.5);
+            MEASURED_CHARS.set(0);
+            frame(vec![]);
+            assert!(MEASURED_CHARS.get() >= text.chars().count());
+        }
+        view.clear();
+        assert!(view.columns.is_empty());
     }
 }

@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn interleaved_utf8_completion_refreshes_earlier_matches() {
+    use super::records::filter::FilterRule;
+    let mut records = Records::default();
+    let now = Local::now();
+    let prefs = SerialPreferences {
+        receive_format: DisplayMode::Ascii,
+        show_timestamp: false,
+        ..Default::default()
+    };
+    records.filter_mut().set_rules(vec![FilterRule {
+        id: 1,
+        enabled: true,
+        exclude: false,
+        query: "\u{fffd}".into(),
+    }]);
+    records.record(CaptureDirection::Rx, now, vec![b'A', 0xe4], None);
+    records.record(CaptureDirection::Tx, now, b"TX".to_vec(), Some((1, true)));
+    records.refresh_rx_display(prefs);
+    assert_eq!(records.visible_texts(prefs), ["A\u{fffd}"]);
+    for id in 2..=100 {
+        records.record(CaptureDirection::Tx, now, b"TX".to_vec(), Some((id, true)));
+    }
+    records.refresh_rx_display(prefs);
+    let checked = records.filter_mut().rows_checked;
+    records.record(CaptureDirection::Tx, now, b"TX".to_vec(), Some((101, true)));
+    records.refresh_rx_display(prefs);
+    assert!(records.filter_mut().rows_checked - checked <= 2);
+    records.record(CaptureDirection::Rx, now, vec![0xb8, 0xad], None);
+    records.refresh_rx_display(prefs);
+    assert_eq!(records.lines()[0].text(), "A");
+    assert_eq!(records.lines()[102].text(), "\u{4e2d}");
+    assert!(records.visible_texts(prefs).is_empty());
+    assert_eq!(records.totals(), (4, 202));
+}
+
+#[test]
 fn a_sustained_stream_keeps_only_the_latest_5000_packets() {
     let (app, _notices) = crate::core::events::record_notices();
     let ctx = egui::Context::default();

@@ -4,7 +4,7 @@ use eframe::egui;
 use memchr::memmem::Finder;
 use regex_automata::meta::{Config as RegexConfig, Regex};
 use regex_automata::util::syntax::Config as SyntaxConfig;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ops::Range;
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
@@ -69,7 +69,7 @@ enum Matcher {
     AsciiInsensitive(Finder<'static>),
     UnicodeInsensitive(Finder<'static>),
     HexBytes(Finder<'static>),
-    HexText(Finder<'static>),
+    ExactText(Finder<'static>),
     Regex(Regex),
 }
 
@@ -86,14 +86,14 @@ impl Matcher {
                     .get_or_insert_with(|| row.line.body().to_lowercase());
                 finder.find(text.as_bytes()).is_some()
             }
-            Self::HexText(finder) => finder.find(row.line.body().as_bytes()).is_some(),
+            Self::ExactText(finder) => finder.find(row.line.body().as_bytes()).is_some(),
             Self::Regex(re) => re.is_match(row.line.body()),
         }
     }
 
     fn context(&self) -> usize {
         match self {
-            Self::ExactBytes(f) | Self::AsciiInsensitive(f) | Self::HexText(f) => {
+            Self::ExactBytes(f) | Self::AsciiInsensitive(f) | Self::ExactText(f) => {
                 f.needle().len() - 1
             }
             Self::HexBytes(f) => f.needle().len() * 3,
@@ -112,7 +112,7 @@ impl Matcher {
         let body = line.body();
         let base = window.start;
         match self {
-            Self::ExactBytes(finder) | Self::HexText(finder) => {
+            Self::ExactBytes(finder) | Self::ExactText(finder) => {
                 for at in finder.find_iter(&body.as_bytes()[window]) {
                     marks.set(base + at..base + at + finder.needle().len());
                 }
@@ -270,6 +270,8 @@ impl CompiledFilter {
 }
 
 pub(crate) struct FilterState {
+    #[cfg(test)]
+    pub(crate) rows_checked: usize,
     rules: Vec<FilterRule>,
     next_id: u64,
     combine: FilterCombine,
@@ -285,6 +287,8 @@ pub(crate) struct FilterState {
 impl Default for FilterState {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            rows_checked: 0,
             rules: Vec::new(),
             next_id: 1,
             combine: FilterCombine::Any,
@@ -316,6 +320,10 @@ impl FilterState {
     }
 
     pub(crate) fn matches(&mut self, line: &LogLine, mode: DisplayMode) -> bool {
+        #[cfg(test)]
+        {
+            self.rows_checked += 1;
+        }
         self.ensure_compiled(mode);
         self.compiled.matches(line, self.combine)
     }
@@ -345,14 +353,14 @@ impl FilterState {
             excludes: Vec::new(),
             errors: vec![None; self.rules.len()],
         };
-        let mut literals = HashSet::new();
+        let mut seen = HashMap::new();
         for (index, rule) in self.rules.iter().enumerate() {
             if !rule.enabled || rule.query.is_empty() {
                 continue;
             }
-            // Identical literal rules have the same result in both Any and All.
-            // Regex compilation errors still belong to each individual editor.
-            if !self.use_regex && !literals.insert((rule.exclude, rule.query.as_str())) {
+            // Share the matcher, but keep diagnostics on every duplicate editor.
+            if let Some(previous) = seen.insert((rule.exclude, rule.query.as_str()), index) {
+                compiled.errors[index] = compiled.errors[previous].clone();
                 continue;
             }
             match compile_matcher(&rule.query, mode, self.match_case, self.use_regex) {
@@ -586,13 +594,20 @@ fn compile_matcher(
                 Ok(Some(Matcher::HexBytes(Finder::new(&bytes).into_owned())))
             } else {
                 let upper = query.trim().to_ascii_uppercase();
-                Ok((!upper.is_empty()).then(|| Matcher::HexText(Finder::new(&upper).into_owned())))
+                Ok((!upper.is_empty())
+                    .then(|| Matcher::ExactText(Finder::new(&upper).into_owned())))
             }
         }
         DisplayMode::Ascii => {
-            if match_case && !query.contains('\u{FFFD}') {
-                Ok(Some(Matcher::ExactBytes(Finder::new(query).into_owned())))
-            } else if !match_case && query.is_ascii() {
+            if match_case {
+                let finder = Finder::new(query).into_owned();
+                // Invalid bytes appear as replacement characters only in the displayed body.
+                Ok(Some(if query.contains('\u{FFFD}') {
+                    Matcher::ExactText(finder)
+                } else {
+                    Matcher::ExactBytes(finder)
+                }))
+            } else if query.is_ascii() {
                 if !query.bytes().any(|b| b.is_ascii_alphabetic()) {
                     return Ok(Some(Matcher::ExactBytes(Finder::new(query).into_owned())));
                 }
@@ -633,17 +648,13 @@ fn collect_unicode_insensitive(
     base: usize,
     marks: &mut Marks<'_>,
 ) {
-    let mut lowered = String::with_capacity(body.len());
-    let mut orig_start = Vec::with_capacity(body.len() + 1);
+    // MatchRow folds whole strings (notably Greek final sigma). Individual
+    // mappings give the same encoded lengths, but can differ in spelling.
+    let lowered = body.to_lowercase();
+    let mut orig_start = Vec::with_capacity(lowered.len());
     for (byte_idx, ch) in body.char_indices() {
-        let start_in_lower = lowered.len();
-        for lc in ch.to_lowercase() {
-            lowered.push(lc);
-        }
-        let end_in_lower = lowered.len();
-        for _ in start_in_lower..end_in_lower {
-            orig_start.push((byte_idx, byte_idx + ch.len_utf8()));
-        }
+        let len: usize = ch.to_lowercase().map(char::len_utf8).sum();
+        orig_start.resize(orig_start.len() + len, (byte_idx, byte_idx + ch.len_utf8()));
     }
     for start in finder.find_iter(lowered.as_bytes()) {
         let end = start + finder.needle().len();
@@ -799,6 +810,41 @@ mod tests {
         assert!(!f.matches(&record, mode));
         assert_eq!(f.compiled.includes.len(), 1);
         assert_eq!(f.compiled.excludes.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_regexes_share_matching_and_retain_each_error() {
+        let mode = DisplayMode::Ascii;
+        let mut f = filter(&["^A", "^A", "[", "["], true, mode);
+        assert_eq!(f.compiled.includes.len(), 1);
+        assert!(f.compiled.errors[2].is_some());
+        assert_eq!(f.compiled.errors[2], f.compiled.errors[3]);
+        f.rules[1].exclude = true;
+        f.bump();
+        assert!(!f.matches(&line(b"AB", mode), mode));
+        assert_eq!(f.compiled.excludes.len(), 1);
+    }
+
+    #[test]
+    fn contextual_lowercase_matches_and_highlights_the_same_text() {
+        let mode = DisplayMode::Ascii;
+        let word = "\u{039f}\u{03a3}";
+        let mut f = filter(&[word], false, mode);
+        let record = line(word.as_bytes(), mode);
+        assert!(f.matches(&record, mode));
+        let mut ranges = Vec::new();
+        f.highlighter(mode)
+            .collect(&record, 0..record.text().len(), &mut ranges);
+        assert_eq!(ranges, vec![record.body_offset()..record.text().len()]);
+    }
+
+    #[test]
+    fn case_sensitive_lossy_text_preserves_letter_case() {
+        let mode = DisplayMode::Ascii;
+        let mut f = filter(&["A\u{fffd}"], false, mode);
+        f.set_options(FilterCombine::Any, true, false, true);
+        assert!(f.matches(&line(b"A\xff", mode), mode));
+        assert!(!f.matches(&line(b"a\xff", mode), mode));
     }
 
     #[test]

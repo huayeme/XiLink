@@ -1487,11 +1487,17 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     step(&mut screen, &mut t, vec![]);
     assert_eq!(t.schedule.items().len(), 1);
     assert!(screen.node(tr!(schedule.switch_to_hex)).is_some());
+    step(&mut screen, &mut t, vec![Event::Text("AT".into())]);
+    assert_eq!(t.schedule.start_disabled_reason(&t.connection), None);
 
     let to_hex = screen.click(tr!(schedule.switch_to_hex));
     step(&mut screen, &mut t, vec![to_hex]);
     step(&mut screen, &mut t, vec![]);
     assert_eq!(t.schedule.items()[0].format, DisplayMode::Hex);
+    assert_eq!(
+        t.schedule.start_disabled_reason(&t.connection),
+        Some(tr!(draft.invalid_hex))
+    );
 
     let remove = screen.click(tr!(schedule.remove_item));
     step(&mut screen, &mut t, vec![remove]);
@@ -1499,14 +1505,8 @@ fn schedule_drawer_manages_items_sends_and_stops_on_disconnect() {
     assert!(t.schedule.items().is_empty());
 
     // Configure an item and trigger one-shot send before starting the timer.
-    t.schedule.set_items(vec![ScheduleItem {
-        id: 1,
-        enabled: true,
-        format: DisplayMode::Ascii,
-        payload: "AT+PING".into(),
-        interval_text: "200".into(),
-        repeat_text: "2".into(),
-    }]);
+    t.schedule
+        .set_items(vec![ScheduleItem::command("AT+PING", "200", "2")]);
     t.schedule.set_append_crlf(true);
     step(&mut screen, &mut t, vec![]);
 
