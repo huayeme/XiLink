@@ -34,3 +34,6 @@ core::capture::tests::stalled_capture_queue_stops_once_without_blocking_or_publi
 core::config::store::tests::slow_and_fast_subscribers_observe_the_same_latest_state_independently
 core::update::tests::successful_no_update_replaces_a_downloaded_offer_even_after_restart
 modules::terminal::tests::interactions::history_limit_notice_tracks_the_rows_available_to_copy
+app::tests::workflows::history_limits_are_editable_and_survive_restart
+core::config::tests::history_limits_merge_separately_and_accept_legacy_files
+modules::terminal::tests::stress::custom_history_limits_apply_to_rows_and_packets_after_clear

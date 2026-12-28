@@ -1,4 +1,4 @@
-use super::{AppConfig, CapturePreferences, DisplayMode};
+use super::{AppConfig, CapturePreferences, DisplayMode, HistoryPreferences};
 use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -16,6 +16,8 @@ pub(crate) enum Change {
     Timestamp(bool),
     AutoScroll(bool),
     AppendCrlf(bool),
+    HistoryPackets(NonZeroU32),
+    HistoryRows(NonZeroU32),
     RecordLog(bool),
     Directory(CheckedDirectory),
     SegmentSize(NonZeroU32),
@@ -121,6 +123,14 @@ impl ConfigStore {
             Change::Timestamp(on) => replace(&mut serial.show_timestamp, on),
             Change::AutoScroll(on) => replace(&mut serial.auto_scroll, on),
             Change::AppendCrlf(on) => replace(&mut serial.append_crlf, on),
+            Change::HistoryPackets(n) => {
+                n.get() <= HistoryPreferences::PACKET_CEILING
+                    && replace(&mut config.history.max_packets, n.get())
+            }
+            Change::HistoryRows(n) => {
+                n.get() <= HistoryPreferences::ROW_CEILING
+                    && replace(&mut config.history.max_rows, n.get())
+            }
             Change::RecordLog(on) => replace(&mut capture.readable, on),
             Change::Directory(directory) => replace(&mut capture.directory, directory.0),
             Change::SegmentSize(size) => replace(&mut capture.segment_size_mib, size.get()),

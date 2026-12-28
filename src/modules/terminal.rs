@@ -1,5 +1,5 @@
 use super::format_choice;
-use crate::core::config::{CapturePreferences, SerialPreferences};
+use crate::core::config::{CapturePreferences, HistoryPreferences, SerialPreferences};
 use crate::core::events::{Notices, Wake};
 use eframe::egui;
 use xilink_i18n::tr;
@@ -85,9 +85,15 @@ pub struct Terminal {
 
 impl Default for Terminal {
     fn default() -> Self {
+        Self::with_history(HistoryPreferences::default())
+    }
+}
+
+impl Terminal {
+    fn with_history(history: HistoryPreferences) -> Self {
         Self {
             connection: Connection::default(),
-            records: Records::default(),
+            records: Records::new(history),
             draft: Draft::default(),
             schedule: Schedule::default(),
             active_tool: None,
@@ -96,7 +102,7 @@ impl Default for Terminal {
             initial_port_scan: false,
             notify_port_scan: false,
             selected_port: String::new(),
-            baud_rate_str: "115200".to_string(),
+            baud_rate_str: setting!(serial.baud_rate).to_string(),
             data_bits: serialport::DataBits::Eight,
             parity: serialport::Parity::None,
             stop_bits: serialport::StopBits::One,
@@ -105,9 +111,7 @@ impl Default for Terminal {
             manual_rts: false,
         }
     }
-}
 
-impl Terminal {
     pub(crate) fn ready_for_restart(&self) -> bool {
         self.connection.idle()
     }
@@ -171,10 +175,10 @@ impl Terminal {
         })
     }
 
-    pub fn new() -> Self {
+    pub fn new(history: HistoryPreferences) -> Self {
         Self {
             initial_port_scan: true,
-            ..Self::default()
+            ..Self::with_history(history)
         }
     }
 

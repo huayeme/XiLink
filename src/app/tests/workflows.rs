@@ -898,6 +898,30 @@ fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
 }
 
 #[test]
+fn history_limits_are_editable_and_survive_restart() {
+    let root = TestDir::new();
+    let mut session = Session::start(&root);
+    session.resize(1680., 1100.);
+    session.click(tr!(settings.title));
+    session.click(tr!(settings.serial));
+    session.assert_field("5000");
+    session.assert_field("20000");
+    session.edit("5000", "0");
+    session.edit("20000", "4294967295");
+    session.assert_field("5000");
+    session.assert_field("20000");
+    session.edit("5000", "321");
+    session.type_field("20000", &["12", "34"]);
+    session.click(&close_settings());
+    drop(session);
+    let mut reopened = Session::start(&root);
+    reopened.click(tr!(settings.title));
+    reopened.click(tr!(settings.serial));
+    reopened.assert_field("321");
+    reopened.assert_field("1234");
+}
+
+#[test]
 fn two_windows_save_independent_preferences_before_exit_and_on_close() {
     let root = TestDir::new();
     let path = root.0.join("xilink.json");

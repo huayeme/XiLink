@@ -55,7 +55,9 @@ pub(super) fn show(ui: &mut egui::Ui, t: &ThemeConfig, updates: &mut Updates) {
             ui.add_space(controls::SECTION_GAP);
             let (action, icon, label, hint) = if ready {
                 ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(800));
+                    .request_repaint_after(std::time::Duration::from_millis(setting!(
+                        update.progress_refresh_ms
+                    )));
                 (
                     Action::Restart,
                     Icon::Refresh,
@@ -98,7 +100,15 @@ pub(super) fn show(ui: &mut egui::Ui, t: &ThemeConfig, updates: &mut Updates) {
             }
             controls::label(
                 ui,
-                controls::secondary(t, tr!(update.retry, attempt = attempt)),
+                controls::secondary(
+                    t,
+                    tr!(
+                        update.retry,
+                        seconds = setting!(update.retry_seconds),
+                        attempt = attempt,
+                        retries = setting!(update.retries)
+                    ),
+                ),
             );
         }
         if let Some(problem) = updates.problem() {

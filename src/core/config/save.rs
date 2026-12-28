@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 
-const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
-const EXIT_SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(setting!(settings.save_delay_ms));
+const EXIT_SAVE_TIMEOUT: Duration = Duration::from_millis(setting!(settings.exit_save_ms));
 const INTERRUPTED: &str = tr!(config.worker_lost);
 
 pub(crate) struct Persistence {

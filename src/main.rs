@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 #![forbid(clippy::disallowed_methods, clippy::disallowed_types)]
 
+include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
+
 mod app;
 mod core;
 mod modules;

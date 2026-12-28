@@ -143,11 +143,11 @@ impl Cache {
             // The new executable has actually started. Wait briefly for the
             // previous image to be released, outside the UI thread.
             if let Ok(old) = self.path(PREVIOUS) {
-                for _ in 0..50 {
+                for _ in 0..setting!(update.cleanup_attempts) {
                     if !old.exists() || fs::remove_file(&old).is_ok() {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(setting!(update.cleanup_delay_ms)));
                 }
                 if old.exists() {
                     return None;
@@ -201,7 +201,7 @@ impl Cache {
         }
         let target = self.path(ARCHIVE).map_err(|_| WRITE)?;
         let mut file = NamedTempFile::new_in(&self.0).map_err(|_| WRITE)?;
-        let mut buf = [0; 64 * 1024];
+        let mut buf = [0; setting!(update.download_buffer_kib) * 1024];
         let mut total = 0;
         let mut last = 0;
         loop {

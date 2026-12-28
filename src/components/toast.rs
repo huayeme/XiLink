@@ -1,7 +1,9 @@
 use crate::{controls, theme::PANEL_PADDING, Icon, ThemeConfig};
 
-const DISPLAY_SECONDS: f64 = 3.0;
-const FADE_SECONDS: f64 = 0.5;
+const DISPLAY_SECONDS: f64 =
+    std::time::Duration::from_millis(crate::controls::setting!(ui.notice_ms)).as_secs_f64();
+const FADE_SECONDS: f64 =
+    std::time::Duration::from_millis(crate::controls::setting!(ui.fade_ms)).as_secs_f64();
 
 struct ToastMessage {
     text: String,

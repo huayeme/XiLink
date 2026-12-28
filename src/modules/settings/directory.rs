@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 
-const CHECK_DELAY: Duration = Duration::from_millis(250);
-const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+const CHECK_DELAY: Duration = Duration::from_millis(setting!(settings.directory_delay_ms));
+const CHECK_TIMEOUT: Duration = Duration::from_millis(setting!(settings.directory_timeout_ms));
 const TIMED_OUT: &str = tr!(directory.timeout);
 type Check = Result<CheckedDirectory, &'static str>;
 type Status = Result<(), &'static str>;

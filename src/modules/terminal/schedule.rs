@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
 
-const MAX_ITEMS: usize = 64;
+const MAX_ITEMS: usize = setting!(schedule.max_items);
 pub(super) const MIN_INTERVAL_MS: u64 = 10;
 pub(super) const MAX_INTERVAL_MS: u64 = 86_400_000;
-const DEFAULT_INTERVAL_MS: &str = "1000";
+const DEFAULT_INTERVAL_MS: u64 = setting!(schedule.default_interval_ms);
+const _: () =
+    assert!(MIN_INTERVAL_MS <= DEFAULT_INTERVAL_MS && DEFAULT_INTERVAL_MS <= MAX_INTERVAL_MS);
 
 #[derive(Clone, Debug)]
 pub(super) struct ScheduleItem {
@@ -35,7 +37,7 @@ impl ScheduleItem {
             enabled: true,
             format: DisplayMode::Ascii,
             payload: String::new(),
-            interval_text: DEFAULT_INTERVAL_MS.to_owned(),
+            interval_text: DEFAULT_INTERVAL_MS.to_string(),
             repeat_text: String::new(),
             validation: OnceCell::new(),
         }

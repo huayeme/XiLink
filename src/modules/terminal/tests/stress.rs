@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn custom_history_limits_apply_to_rows_and_packets_after_clear() {
+    let prefs = SerialPreferences::default();
+    let mut t = Terminal::new(HistoryPreferences {
+        max_packets: 2,
+        max_rows: 3,
+    });
+    let now = Local::now();
+    for _ in 0..2 {
+        for data in [b"one\ntwo\n".as_slice(), b"three\nfour\n"] {
+            t.records
+                .record(CaptureDirection::Rx, now, data.to_vec(), None);
+        }
+        t.records.refresh_rx_display(prefs);
+        assert_eq!(t.records.visible_texts(prefs), ["two", "three", "four"]);
+        t.records
+            .record(CaptureDirection::Rx, now, b"five\n".to_vec(), None);
+        t.records
+            .record(CaptureDirection::Rx, now, b"six\n".to_vec(), None);
+        t.records.refresh_rx_display(prefs);
+        assert_eq!(t.records.visible_texts(prefs), ["five", "six"]);
+        assert_eq!(t.records.omitted(), (0, 0));
+        assert_eq!(t.records.totals(), (28, 0));
+        t.records.clear_records();
+    }
+}
+
+#[test]
 fn incremental_filter_agrees_with_full_replay_at_every_utf8_split() {
     use super::records::filter::FilterRule;
     use crate::modules::terminal_log::LogCache;

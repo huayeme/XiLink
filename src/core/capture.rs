@@ -14,14 +14,14 @@ use xilink_i18n::tr;
 #[cfg(test)]
 mod tests;
 
-const FLUSH_DELAY: Duration = Duration::from_secs(1);
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
-const CHUNK_BYTES: usize = 16 * 1024;
-const QUEUE_BATCHES: usize = 512;
-const BATCH_BYTES: usize = 4 * 1024;
-const BATCH_RECORDS: usize = 32;
-const BATCH_DELAY: Duration = Duration::from_millis(5);
-const FILE_BUFFER: usize = 128 * 1024;
+const FLUSH_DELAY: Duration = Duration::from_millis(setting!(capture.flush_ms));
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(setting!(capture.drain_ms));
+const CHUNK_BYTES: usize = setting!(capture.chunk_kib) * 1024;
+const QUEUE_BATCHES: usize = setting!(capture.queue_batches);
+const BATCH_BYTES: usize = setting!(capture.batch_kib) * 1024;
+const BATCH_RECORDS: usize = setting!(capture.batch_records);
+const BATCH_DELAY: Duration = Duration::from_millis(setting!(capture.batch_ms));
+const FILE_BUFFER: usize = setting!(capture.file_buffer_kib) * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CaptureDirection {

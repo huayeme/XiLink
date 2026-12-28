@@ -74,15 +74,24 @@ pub fn divider(ui: &mut egui::Ui, theme: &ThemeConfig) -> egui::Rect {
 pub struct NumberEdit {
     draft: Option<String>,
     warning_until: Option<f64>,
+    maximum: Option<u32>,
 }
 
 impl NumberEdit {
+    pub fn with_maximum(maximum: u32) -> Self {
+        Self {
+            maximum: Some(maximum),
+            ..Self::default()
+        }
+    }
+
     fn parsed(&self) -> Option<std::num::NonZeroU32> {
         self.draft
             .as_deref()?
             .trim()
             .parse::<std::num::NonZeroU32>()
             .ok()
+            .filter(|n| self.maximum.is_none_or(|max| n.get() <= max))
     }
 
     pub fn finish(&mut self) -> Option<std::num::NonZeroU32> {
@@ -117,7 +126,7 @@ pub fn positive_number_row(
             explain = true;
             // Accessibility edits can arrive without keyboard focus.
             if !focused {
-                edit.warning_until = Some(now + 3.);
+                edit.warning_until = Some(now + f64::from(setting!(ui.number_warning_ms)) / 1000.);
             }
         } else if response.changed() {
             edit.warning_until = None;
@@ -132,7 +141,11 @@ pub fn positive_number_row(
         }
     });
     if explain {
-        controls::validation_message(ui, theme, &tr!(settings.positive_number, label = label));
+        let message = match edit.maximum {
+            Some(max) => tr!(settings.bounded_number, label = label, max = max),
+            None => tr!(settings.positive_number, label = label),
+        };
+        controls::validation_message(ui, theme, &message);
     }
     result
 }
@@ -326,6 +339,17 @@ impl<'a> CompactForm<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_number_rejects_overflow_without_truncating_input() {
+        let mut edit = NumberEdit::with_maximum(100);
+        for text in ["101", "9999999999999999", "0", "-1", ""] {
+            edit.draft = Some(text.into());
+            assert_eq!(edit.finish(), None);
+        }
+        edit.draft = Some("100".to_owned());
+        assert_eq!(edit.finish().unwrap().get(), 100);
+    }
 
     #[test]
     fn only_the_finished_positive_integer_changes_the_setting() {

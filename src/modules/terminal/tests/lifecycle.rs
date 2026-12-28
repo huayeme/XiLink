@@ -27,7 +27,7 @@ fn restart_requires_a_closed_serial_connection() {
 
 #[test]
 fn startup_uses_standard_port_defaults() {
-    let terminal = Terminal::new();
+    let terminal = Terminal::new(HistoryPreferences::default());
     assert!(terminal.initial_port_scan);
     assert_eq!(terminal.baud_rate_str, "115200");
     assert_eq!(terminal.data_bits, serialport::DataBits::Eight);

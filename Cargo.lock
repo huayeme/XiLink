@@ -4448,6 +4448,7 @@ dependencies = [
  "egui",
  "resvg",
  "serde",
+ "serde_json",
  "tracing",
  "windows",
  "winit",

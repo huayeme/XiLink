@@ -1,0 +1,87 @@
+{
+  "history": {
+    "max_packets": 5000,
+    "max_rows": 20000,
+    "packet_ceiling": 50000,
+    "row_ceiling": 200000,
+    "cache_chunk_packets": 64,
+    "throttle_above_rows": 256,
+    "refresh_ms": 40
+  },
+  "serial": {
+    "baud_rate": 115200,
+    "read_bytes": 1024,
+    "write_baud_divisor": 500,
+    "write_chunk_bytes": 512,
+    "output_window_chunks": 2,
+    "send_queue": 2,
+    "display_queue_packets": 5000,
+    "display_queue_kib": 256,
+    "display_batch_ms": 12,
+    "stall_ms": 1000,
+    "close_drain_ms": 1000,
+    "exit_ms": 5000,
+    "timeout_margin_ms": 20,
+    "timeout_min_ms": 50,
+    "timeout_max_ms": 250
+  },
+  "filter": {
+    "max_rules": 64,
+    "regex_size_mib": 2,
+    "ascii_block_bytes": 8192,
+    "visible_bytes": 4096,
+    "highlight_scan_kib": 512,
+    "highlight_ranges": 4096,
+    "regex_context_bytes": 256,
+    "regex_budget_mib": 4
+  },
+  "schedule": {
+    "max_items": 64,
+    "default_interval_ms": 1000
+  },
+  "capture": {
+    "segment_size_mib": 64,
+    "segment_duration_minutes": 30,
+    "flush_ms": 1000,
+    "drain_ms": 3000,
+    "chunk_kib": 16,
+    "queue_batches": 512,
+    "batch_kib": 4,
+    "batch_records": 32,
+    "batch_ms": 5,
+    "file_buffer_kib": 128
+  },
+  "settings": {
+    "save_delay_ms": 500,
+    "exit_save_ms": 2000,
+    "directory_delay_ms": 250,
+    "directory_timeout_ms": 2000
+  },
+  "stats": {
+    "process_refresh_ms": 1000,
+    "traffic_refresh_ms": 500
+  },
+  "update": {
+    "retry_seconds": 3,
+    "retries": 3,
+    "shutdown_ms": 250,
+    "probe_ms": 750,
+    "connect_seconds": 6,
+    "download_seconds": 180,
+    "check_seconds": 12,
+    "progress_refresh_ms": 800,
+    "cleanup_attempts": 50,
+    "cleanup_delay_ms": 100,
+    "lock_attempts": 50,
+    "lock_delay_ms": 10,
+    "download_buffer_kib": 64
+  },
+  "ui": {
+    "column_cache_mib": 16,
+    "column_stride": 256,
+    "large_draft_bytes": 8192,
+    "number_warning_ms": 3000,
+    "notice_ms": 3000,
+    "fade_ms": 500
+  }
+}

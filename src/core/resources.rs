@@ -2,7 +2,7 @@
 use super::events::Wake;
 use std::time::{Duration, Instant};
 
-const PERIOD: Duration = Duration::from_secs(1);
+const PERIOD: Duration = Duration::from_millis(setting!(stats.process_refresh_ms));
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Usage {

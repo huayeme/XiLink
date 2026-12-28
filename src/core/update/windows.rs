@@ -77,10 +77,12 @@ impl Instance {
 
     pub(super) fn claim(path: &Path, slot: u32) -> io::Result<Self> {
         let file = File::open(path)?;
-        for _ in 0..50 {
+        for _ in 0..setting!(update.lock_attempts) {
             match lock(&file, slot, 1) {
                 Err(e) if e.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
+                    std::thread::sleep(std::time::Duration::from_millis(setting!(
+                        update.lock_delay_ms
+                    )))
                 }
                 other => {
                     other?;

@@ -1,6 +1,6 @@
 use super::{format_bytes, format_choice, BYTES_PER_KB, HEADER_TOOLS};
 use crate::core::capture::CaptureDirection;
-use crate::core::config::{DisplayMode, SerialPreferences};
+use crate::core::config::{DisplayMode, HistoryPreferences, SerialPreferences};
 use crate::core::data_pipeline::RingBuffer;
 use crate::core::events::Notices;
 use crate::modules::terminal_log::{LogCache, LogLine, LogPosition, Packet};
@@ -14,8 +14,6 @@ pub(super) mod filter;
 pub(super) mod traffic;
 
 use filter::FilterState;
-
-const HISTORY_PACKETS: usize = 5000;
 
 #[derive(Default)]
 struct FilteredView {
@@ -69,17 +67,23 @@ pub(super) struct Records {
 
 impl Default for Records {
     fn default() -> Self {
+        Self::new(HistoryPreferences::default())
+    }
+}
+
+impl Records {
+    pub(super) fn new(history: HistoryPreferences) -> Self {
         Self {
             rx_bytes: 0,
             tx_bytes: 0,
             omitted_rx_bytes: 0,
             omitted_tx_bytes: 0,
-            rx_buffer: RingBuffer::new(HISTORY_PACKETS),
+            rx_buffer: RingBuffer::new(history.max_packets as usize),
             packets_evicted: false,
             display_limited: false,
             rx_dirty: false,
             cached_rx_lines: Vec::new(),
-            log_cache: LogCache::default(),
+            log_cache: LogCache::new(history.max_rows as usize),
             last_rx_refresh: None,
             data_view: controls::DataView::new("rx"),
             paused_format: None,
@@ -87,9 +91,7 @@ impl Default for Records {
             filtered: FilteredView::default(),
         }
     }
-}
 
-impl Records {
     pub(super) fn totals(&self) -> (u64, u64) {
         (self.rx_bytes, self.tx_bytes)
     }
@@ -214,14 +216,14 @@ impl Records {
             return;
         }
         if self.rx_dirty
-            && self.cached_rx_lines.len() > 256
+            && self.cached_rx_lines.len() > setting!(history.throttle_above_rows)
             && !self
                 .log_cache
                 .format_changed(prefs.receive_format, prefs.show_timestamp)
         {
             if let Some(last) = self.last_rx_refresh {
-                if let Some(remaining) =
-                    Duration::from_millis(40).checked_sub(now.duration_since(last))
+                if let Some(remaining) = Duration::from_millis(setting!(history.refresh_ms))
+                    .checked_sub(now.duration_since(last))
                 {
                     ctx.request_repaint_after(remaining);
                     return;
@@ -236,7 +238,7 @@ impl Records {
         self.packets_evicted = false;
         self.display_limited = false;
         self.cached_rx_lines.clear();
-        self.log_cache = LogCache::default();
+        self.log_cache.clear();
         self.last_rx_refresh = None;
         self.rx_bytes = 0;
         self.tx_bytes = 0;

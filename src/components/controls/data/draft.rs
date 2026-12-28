@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-pub(super) const LARGE_DRAFT: usize = 8192;
+pub(super) const LARGE_DRAFT: usize = setting!(ui.large_draft_bytes);
 
 #[derive(Clone, Copy)]
 struct WrapWidth(f32);

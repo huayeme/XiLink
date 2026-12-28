@@ -1,3 +1,6 @@
+include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
+pub(crate) use setting;
+
 mod about;
 mod appearance;
 pub use about::{action_row, bullet, product_identity, settings_card, version_row};

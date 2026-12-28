@@ -6,6 +6,9 @@ edition = "2021"
 [lib]
 path = "lib.rs"
 
+[build-dependencies]
+serde_json = "1.0.157"
+
 [dependencies]
 xilink_i18n = { path = "../../i18n" }
 eframe = { version = "0.38.0", default-features = false, features = [

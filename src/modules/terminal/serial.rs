@@ -24,10 +24,10 @@ pub(super) use unix::open_device;
 #[cfg(unix)]
 use unix::Signal;
 
-pub(super) const DISPLAY_QUEUE_PACKETS: usize = 5000;
-const DISPLAY_QUEUE_BYTES: usize = 256 * 1024;
-const DISPLAY_BATCH_DELAY: Duration = Duration::from_millis(12);
-const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) const DISPLAY_QUEUE_PACKETS: usize = setting!(serial.display_queue_packets);
+const DISPLAY_QUEUE_BYTES: usize = setting!(serial.display_queue_kib) * 1024;
+const DISPLAY_BATCH_DELAY: Duration = Duration::from_millis(setting!(serial.display_batch_ms));
+const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_millis(setting!(serial.stall_ms));
 
 #[cfg(test)]
 mod tests;
@@ -288,7 +288,14 @@ pub(super) struct PortSettings {
 
 impl PortSettings {
     fn timeout(&self) -> Duration {
-        Duration::from_millis((12_000u64.div_ceil(u64::from(self.baud_rate)) + 20).clamp(50, 250))
+        const _: () = assert!(setting!(serial.timeout_min_ms) <= setting!(serial.timeout_max_ms));
+        Duration::from_millis(
+            (12_000u64.div_ceil(u64::from(self.baud_rate)) + setting!(serial.timeout_margin_ms))
+                .clamp(
+                    setting!(serial.timeout_min_ms),
+                    setting!(serial.timeout_max_ms),
+                ),
+        )
     }
 
     #[cfg(any(test, unix))]
@@ -344,8 +351,9 @@ impl SerialWorker {
         wake: Wake,
         open: impl FnOnce(&PortSettings) -> serialport::Result<P> + Send + 'static,
     ) -> io::Result<Self> {
-        let write_chunk = (settings.baud_rate / 500).clamp(1, 512) as usize;
-        let (requests, worker_requests) = flume::bounded(2);
+        let write_chunk = (settings.baud_rate / setting!(serial.write_baud_divisor))
+            .clamp(1, setting!(serial.write_chunk_bytes)) as usize;
+        let (requests, worker_requests) = flume::bounded(setting!(serial.send_queue));
         let (worker_events, events) = event_channel(wake.clone());
         let control = Arc::new(Control::new()?);
         let worker_control = Arc::clone(&control);
@@ -613,7 +621,7 @@ impl Connection {
         if let Some(worker) = &self.current {
             worker.request_close();
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_millis(setting!(serial.exit_ms));
         for worker in self.current.iter().chain(&self.finishing) {
             if matches!(
                 worker.completion.recv_deadline(deadline),
@@ -701,10 +709,10 @@ fn communicate(
     write_chunk: usize,
     output_stall_timeout: Duration,
 ) -> Option<String> {
-    const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+    const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(setting!(serial.close_drain_ms));
 
-    let output_window = (write_chunk * 2) as u32;
-    let mut buffer = [0; 1024];
+    let output_window = (write_chunk * setting!(serial.output_window_chunks)) as u32;
+    let mut buffer = [0; setting!(serial.read_bytes)];
     let mut pending: Option<PendingWrite> = None;
     let mut awaiting_drain: Option<(Instant, SendOrigin)> = None;
     let mut closing = None;

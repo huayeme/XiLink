@@ -1,4 +1,4 @@
-use crate::core::config::DisplayMode;
+use crate::core::config::{DisplayMode, HistoryPreferences};
 use crate::core::data_pipeline::incomplete_utf8_suffix;
 use chrono::{DateTime, Local};
 use memchr::memchr2;
@@ -8,10 +8,6 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-const MAX_DISPLAY_ROWS: usize = 20_000;
-// Keep one extra row inside a chunk to distinguish a full view from a clipped one.
-const CHUNK_ROW_LIMIT: usize = MAX_DISPLAY_ROWS + 1;
 
 pub(super) struct PacketData {
     id: u64,
@@ -269,14 +265,16 @@ pub(super) fn parse_hex(value: &str) -> Result<Vec<u8>, HexError> {
 struct RawRows {
     fragments: VecDeque<(RawRow, bool)>,
     visible: usize,
+    limit: usize,
     mode: DisplayMode,
 }
 
 impl RawRows {
-    fn new(mode: DisplayMode) -> Self {
+    fn new(mode: DisplayMode, limit: usize) -> Self {
         Self {
             fragments: VecDeque::new(),
             visible: 0,
+            limit,
             mode,
         }
     }
@@ -299,7 +297,7 @@ impl RawRows {
             DisplayMode::Hex => true,
         };
         self.visible += usize::from(visible);
-        while self.visible > CHUNK_ROW_LIMIT {
+        while self.visible > self.limit {
             let (_, visible) = self.fragments.pop_front().expect("a visible row exists");
             self.visible -= usize::from(visible);
         }
@@ -376,12 +374,18 @@ impl RecordBuilder {
     }
 }
 
-#[derive(Default)]
 pub(super) struct LogCache {
+    max_rows: usize,
     rows_clipped: bool,
     format: Option<(DisplayMode, bool)>,
     chunks: HashMap<(u64, u64, usize), Vec<LogLine>>,
     stream: TextStream,
+}
+
+impl Default for LogCache {
+    fn default() -> Self {
+        Self::new(HistoryPreferences::default().max_rows as usize)
+    }
 }
 
 #[derive(Default)]
@@ -429,6 +433,20 @@ impl TextStream {
 }
 
 impl LogCache {
+    pub(super) fn new(max_rows: usize) -> Self {
+        Self {
+            max_rows,
+            rows_clipped: false,
+            format: None,
+            chunks: HashMap::new(),
+            stream: TextStream::default(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::new(self.max_rows);
+    }
+
     pub(super) fn rows_clipped(&self) -> bool {
         self.rows_clipped
     }
@@ -474,7 +492,7 @@ impl LogCache {
                     } else {
                         rx_closed = mode == DisplayMode::Hex || packet.bytes.last() == Some(&b'\n');
                     }
-                    let current = packet.id / 64;
+                    let current = packet.id / setting!(history.cache_chunk_packets);
                     if *bucket.get_or_insert(current) != current && rx_closed && tx_closed {
                         split.push(index + 1);
                         bucket = Some(current);
@@ -488,7 +506,7 @@ impl LogCache {
         }
         let mut next = HashMap::new();
         let mut groups = Vec::new();
-        let mut remaining = MAX_DISPLAY_ROWS;
+        let mut remaining = self.max_rows;
         for bounds in split.windows(2).rev() {
             let range = &packets[bounds[0]..bounds[1]];
             let id = |p: &&Packet| match p {
@@ -502,7 +520,8 @@ impl LogCache {
                 .map(|(first, last)| (first, last, range.len()));
             let lines = key
                 .and_then(|key| self.chunks.remove(&key))
-                .unwrap_or_else(|| build_log_lines(range, mode, timestamp));
+                // One extra row distinguishes a full view from a clipped one.
+                .unwrap_or_else(|| build_log_lines(range, mode, timestamp, self.max_rows + 1));
             let count = remaining.min(lines.len());
             if count == remaining {
                 // Each preceding chunk ends with a nonempty data packet.
@@ -514,10 +533,10 @@ impl LogCache {
                 break;
             }
         }
-        let mut output = Vec::with_capacity(MAX_DISPLAY_ROWS - remaining);
+        let mut output = Vec::with_capacity(self.max_rows - remaining);
         for (lines, count, key) in groups.into_iter().rev() {
             output.extend_from_slice(&lines[lines.len() - count..]);
-            if let Some(key) = key.filter(|_| count == lines.len() || count == MAX_DISPLAY_ROWS) {
+            if let Some(key) = key.filter(|_| count == lines.len() || count == self.max_rows) {
                 next.insert(key, lines);
             }
         }
@@ -526,8 +545,13 @@ impl LogCache {
     }
 }
 
-fn build_log_lines(packets: &[&Packet], mode: DisplayMode, timestamp: bool) -> Vec<LogLine> {
-    let mut rows = RawRows::new(mode);
+fn build_log_lines(
+    packets: &[&Packet],
+    mode: DisplayMode,
+    timestamp: bool,
+    limit: usize,
+) -> Vec<LogLine> {
+    let mut rows = RawRows::new(mode, limit);
     let mut received = RecordBuilder::default();
     let mut sent = RecordBuilder::default();
     let mut transfer = None;
@@ -568,7 +592,7 @@ fn build_log_lines(packets: &[&Packet], mode: DisplayMode, timestamp: bool) -> V
             let display_bytes = row.display_bytes(mode)?;
             Some(LogLine::new(row, display_bytes, mode, timestamp))
         })
-        .take(CHUNK_ROW_LIMIT)
+        .take(limit)
         .collect();
     lines.reverse();
     lines
@@ -759,6 +783,7 @@ mod tests {
                 &current.iter().collect::<Vec<_>>(),
                 DisplayMode::Ascii,
                 stamp,
+                cache.max_rows,
             );
             if end == 23 {
                 frozen = actual;
@@ -776,6 +801,7 @@ mod tests {
             &packets[..23].iter().collect::<Vec<_>>(),
             DisplayMode::Ascii,
             true,
+            cache.max_rows,
         );
         assert!(frozen
             .iter()

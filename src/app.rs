@@ -76,7 +76,7 @@ impl MyApp {
         (mut config, persistence): (ConfigStore, Persistence),
     ) -> Self {
         Self {
-            terminal: Terminal::new(),
+            terminal: Terminal::new(config.get().history),
             terminal_layout: Terminal::layout(),
             settings: SettingsModule::default(),
 

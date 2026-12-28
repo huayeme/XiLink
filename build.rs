@@ -1,6 +1,10 @@
 use std::{env, path::Path};
 
+#[path = "config/generate.rs"]
+mod generate;
+
 fn main() {
+    generate::numeric_defaults("config/defaults.json");
     let product = "XiLink";
     let version = concat!("V", env!("CARGO_PKG_VERSION"));
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {

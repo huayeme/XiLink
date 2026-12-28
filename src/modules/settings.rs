@@ -1,6 +1,6 @@
 use super::format_choice;
 use crate::core::config::{CapturePreferences, DEFAULT_CAPTURE_DIRECTORY};
-use crate::core::config::{Change, ConfigStore, SerialPreferences};
+use crate::core::config::{Change, ConfigStore, HistoryPreferences, SerialPreferences};
 use crate::core::events::{Notices, Wake};
 use crate::core::update::{Phase, RestartGuard, Updates};
 use eframe::egui;
@@ -63,6 +63,7 @@ pub struct SettingsModule {
     owner: Option<isize>,
     default_capture_path: Option<PathBuf>,
     edits: CaptureEdits,
+    history: HistoryEdits,
     visibility: Visibility,
     category: Category,
 }
@@ -73,6 +74,67 @@ struct CaptureEdits {
     directory: DirectoryEdit,
     size: controls::NumberEdit,
     duration: controls::NumberEdit,
+}
+
+struct HistoryEdits {
+    packets: controls::NumberEdit,
+    rows: controls::NumberEdit,
+}
+
+impl Default for HistoryEdits {
+    fn default() -> Self {
+        Self {
+            packets: controls::NumberEdit::with_maximum(HistoryPreferences::PACKET_CEILING),
+            rows: controls::NumberEdit::with_maximum(HistoryPreferences::ROW_CEILING),
+        }
+    }
+}
+
+impl HistoryEdits {
+    fn finish(&mut self, config: &mut ConfigStore) {
+        if let Some(value) = self.packets.finish() {
+            config.apply(Change::HistoryPackets(value));
+        }
+        if let Some(value) = self.rows.finish() {
+            config.apply(Change::HistoryRows(value));
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, theme: &ThemeConfig, config: &mut ConfigStore) {
+        form_divider(ui, theme);
+        form_group(
+            ui,
+            theme,
+            Icon::Wave,
+            tr!(settings.history),
+            Some(tr!(settings.history_hint)),
+            |ui, _| {
+                let history = config.get().history;
+                if let Some(n) = positive_number_row(
+                    ui,
+                    theme,
+                    "history-packets",
+                    tr!(settings.history_packets),
+                    tr!(settings.packets),
+                    history.max_packets,
+                    &mut self.packets,
+                ) {
+                    config.apply(Change::HistoryPackets(n));
+                }
+                if let Some(n) = positive_number_row(
+                    ui,
+                    theme,
+                    "history-rows",
+                    tr!(settings.history_rows),
+                    tr!(settings.rows),
+                    history.max_rows,
+                    &mut self.rows,
+                ) {
+                    config.apply(Change::HistoryRows(n));
+                }
+            },
+        );
+    }
 }
 
 impl CaptureEdits {
@@ -130,6 +192,7 @@ impl SettingsModule {
 
     fn close(&mut self) {
         self.edits = CaptureEdits::default();
+        self.history = HistoryEdits::default();
         self.visibility = Visibility::Closed;
     }
 
@@ -208,7 +271,8 @@ impl SettingsModule {
                 Category::General => Self::general_settings(ui, theme, config, tx),
                 Category::About => about::show(ui, theme, &mut self.updates),
                 Category::Serial => {
-                    super::serial_controls(config, |prefs, _| serial_settings(ui, theme, prefs))
+                    super::serial_controls(config, |prefs, _| serial_settings(ui, theme, prefs));
+                    self.history.show(ui, theme, config);
                 }
                 Category::Capture => {
                     if self.default_capture_path.is_none() {
@@ -246,7 +310,11 @@ impl SettingsModule {
             self.visibility = Visibility::Closing;
         }
         let closing = self.visibility == Visibility::Closing;
-        if (closing || selected != Category::Capture) && !self.finish_edits(Some(ctx), config, tx) {
+        if closing || selected != Category::Serial {
+            self.history.finish(config);
+        }
+        if (closing || selected != Category::Capture) && !self.finish_capture(Some(ctx), config, tx)
+        {
             return false;
         }
         if closing {
@@ -257,6 +325,16 @@ impl SettingsModule {
     }
 
     pub(crate) fn finish_edits(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        config: &mut ConfigStore,
+        tx: &Notices,
+    ) -> bool {
+        self.history.finish(config);
+        self.finish_capture(ctx, config, tx)
+    }
+
+    fn finish_capture(
         &mut self,
         ctx: Option<&egui::Context>,
         config: &mut ConfigStore,

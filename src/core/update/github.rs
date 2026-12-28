@@ -42,8 +42,12 @@ fn get(url: &str, download: bool) -> Result<impl Read> {
         )
         .https_only(true)
         .user_agent(concat!("XiLink/", env!("CARGO_PKG_VERSION")))
-        .timeout_connect(Some(Duration::from_secs(6)))
-        .timeout_global(Some(Duration::from_secs(if download { 180 } else { 12 })))
+        .timeout_connect(Some(Duration::from_secs(setting!(update.connect_seconds))))
+        .timeout_global(Some(Duration::from_secs(if download {
+            setting!(update.download_seconds)
+        } else {
+            setting!(update.check_seconds)
+        })))
         .max_redirects(if download { 5 } else { 0 })
         .build()
         .new_agent();

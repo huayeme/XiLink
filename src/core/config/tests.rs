@@ -59,6 +59,34 @@ fn first_launch_and_repeated_saves_round_trip_every_setting() {
 }
 
 #[test]
+fn history_limits_merge_separately_and_accept_legacy_files() {
+    let dir = TestDir::new();
+    let path = dir.0.join(CONFIG_FILE);
+    let mut original = serde_json::to_value(AppConfig::default()).unwrap();
+    original.as_object_mut().unwrap().remove("history");
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let (a, first) = ConfigFile::open_at(path.clone()).unwrap();
+    let (b, second) = ConfigFile::open_at(path.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&a).unwrap()["history"]["max_packets"],
+        5000
+    );
+    let edit = |config: AppConfig, key: &str, number: u32| {
+        let mut json = serde_json::to_value(config).unwrap();
+        json["history"][key] = number.into();
+        AppConfig::from_saved_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    first.save(&edit(a, "max_packets", 10)).unwrap();
+    second.save(&edit(b, "max_rows", 9)).unwrap();
+    let (saved, _) = ConfigFile::open_at(path).unwrap();
+    let json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(json["history"]["max_packets"], 10);
+    assert_eq!(json["history"]["max_rows"], 9);
+    let fixed = edit(edit(saved, "max_packets", 0), "max_rows", u32::MAX);
+    assert_eq!(fixed, AppConfig::default());
+}
+
+#[test]
 fn zero_rotation_limits_revert_to_safe_defaults_without_losing_other_settings() {
     let mut config = AppConfig::default();
     config.capture_preferences.readable = true;

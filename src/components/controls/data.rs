@@ -302,8 +302,8 @@ thread_local! {
 
 // Keep sparse byte/advance pairs only for visible, variable-width rows. A row
 // key identifies its starting position, not its contents (a stream can grow).
-const COLUMN_CACHE_BYTES: usize = 16 * 1024 * 1024;
-const COLUMN_STRIDE: usize = 256;
+const COLUMN_CACHE_BYTES: usize = setting!(ui.column_cache_mib) * 1024 * 1024;
+const COLUMN_STRIDE: usize = setting!(ui.column_stride);
 
 #[derive(Default)]
 struct Columns {

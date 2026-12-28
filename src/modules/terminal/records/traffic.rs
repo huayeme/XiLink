@@ -2,8 +2,10 @@
 use crate::core::capture::CaptureDirection;
 use std::time::{Duration, Instant};
 
-const STEP: Duration = Duration::from_millis(500);
+const STEP: Duration = Duration::from_millis(setting!(stats.traffic_refresh_ms));
 const WINDOW: Duration = Duration::from_secs(1);
+const SAMPLES: usize = (WINDOW.as_millis() / STEP.as_millis()) as usize;
+const _: () = assert!(WINDOW.as_millis().is_multiple_of(STEP.as_millis()));
 
 #[derive(Clone, Copy, Default)]
 struct Bucket {
@@ -13,8 +15,8 @@ struct Bucket {
 
 pub struct Traffic {
     opened: Instant,
-    // The two completed half-seconds plus the one still being written.
-    buckets: [Bucket; 3],
+    // Retain completed samples and the current, incomplete bucket.
+    buckets: [Bucket; SAMPLES + 1],
     last: [Option<Instant>; 2],
 }
 
@@ -29,7 +31,7 @@ impl Traffic {
     pub fn new(opened: Instant) -> Self {
         Self {
             opened,
-            buckets: Default::default(),
+            buckets: [Bucket::default(); SAMPLES + 1],
             last: [None; 2],
         }
     }
@@ -43,7 +45,7 @@ impl Traffic {
             CaptureDirection::Rx => 0,
             CaptureDirection::Tx => 1,
         };
-        // The previous sample may have expired between two half-second ticks.
+        // The previous sample may have expired between ticks.
         // A new packet must not make the old bytes visible again.
         if self.last[index].is_some_and(|last| now.duration_since(last) >= WINDOW) {
             for bucket in &mut self.buckets {
@@ -52,7 +54,8 @@ impl Traffic {
         }
         self.last[index] = Some(now);
         let tick = self.tick(now);
-        let bucket = &mut self.buckets[(tick % 3) as usize];
+        let index_in_window = (tick % self.buckets.len() as u64) as usize;
+        let bucket = &mut self.buckets[index_in_window];
         if bucket.tick != tick {
             *bucket = Bucket {
                 tick,
@@ -68,7 +71,7 @@ impl Traffic {
         let mut next = self.opened + Duration::from_millis((tick + 1) * STEP.as_millis() as u64);
         let mut rates = [0; 2];
         for bucket in &self.buckets {
-            if matches!(tick.checked_sub(bucket.tick), Some(1 | 2)) {
+            if (1..=SAMPLES as u64).contains(&tick.saturating_sub(bucket.tick)) {
                 rates[0] += bucket.bytes[0];
                 rates[1] += bucket.bytes[1];
             }

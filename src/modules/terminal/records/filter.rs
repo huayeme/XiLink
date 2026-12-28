@@ -9,9 +9,9 @@ use std::ops::Range;
 use xilink_i18n::tr;
 use xilink_ui::{controls, Icon, ThemeConfig};
 
-const REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
-const MAX_RULES: usize = 64;
-const ASCII_BLOCK: usize = 8192;
+const REGEX_SIZE_LIMIT: usize = setting!(filter.regex_size_mib) * 1024 * 1024;
+const MAX_RULES: usize = setting!(filter.max_rules);
+const ASCII_BLOCK: usize = setting!(filter.ascii_block_bytes);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FilterCombine {
@@ -104,7 +104,7 @@ impl Matcher {
             }
             Self::HexBytes(f) => f.needle().len() * 3,
             Self::UnicodeInsensitive(f) => f.needle().len() * 4,
-            Self::Regex(_) => 256,
+            Self::Regex(_) => setting!(filter.regex_context_bytes),
         }
     }
 
@@ -156,9 +156,9 @@ impl Matcher {
 }
 
 // Only decoration is budgeted. Filtering and copying always use the complete record.
-const MAX_VISIBLE_BYTES: usize = 4096;
-const HIGHLIGHT_SCAN_BYTES: usize = 512 * 1024;
-const HIGHLIGHT_RANGES: usize = 4096;
+const MAX_VISIBLE_BYTES: usize = setting!(filter.visible_bytes);
+const HIGHLIGHT_SCAN_BYTES: usize = setting!(filter.highlight_scan_kib) * 1024;
+const HIGHLIGHT_RANGES: usize = setting!(filter.highlight_ranges);
 
 pub(crate) struct Highlighter<'a> {
     rules: &'a [Matcher],
@@ -346,7 +346,7 @@ impl FilterState {
             },
             remaining_bytes: HIGHLIGHT_SCAN_BYTES,
             remaining_ranges: HIGHLIGHT_RANGES,
-            regex_budget: 4 * 1024 * 1024,
+            regex_budget: setting!(filter.regex_budget_mib) * 1024 * 1024,
             mask: Vec::new(),
         }
     }

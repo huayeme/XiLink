@@ -62,8 +62,8 @@ impl Default for CapturePreferences {
         Self {
             readable: false,
             directory: String::new(),
-            segment_size_mib: 64,
-            segment_duration_minutes: 30,
+            segment_size_mib: setting!(capture.segment_size_mib),
+            segment_duration_minutes: setting!(capture.segment_duration_minutes),
         }
     }
 }
@@ -92,6 +92,32 @@ impl CapturePreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryPreferences {
+    pub max_packets: u32,
+    pub max_rows: u32,
+}
+
+impl HistoryPreferences {
+    pub const PACKET_CEILING: u32 = setting!(history.packet_ceiling);
+    pub const ROW_CEILING: u32 = setting!(history.row_ceiling);
+}
+
+const _: () = {
+    assert!(setting!(history.max_packets) <= HistoryPreferences::PACKET_CEILING);
+    assert!(setting!(history.max_rows) <= HistoryPreferences::ROW_CEILING);
+};
+
+impl Default for HistoryPreferences {
+    fn default() -> Self {
+        Self {
+            max_packets: setting!(history.max_packets),
+            max_rows: setting!(history.max_rows),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub appearance: Appearance,
@@ -99,6 +125,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub runtime_log_enabled: bool,
     pub serial_preferences: SerialPreferences,
+    #[serde(default)]
+    pub history: HistoryPreferences,
     pub capture_preferences: CapturePreferences,
 }
 
@@ -109,6 +137,7 @@ impl Default for AppConfig {
             drag_transparent_enabled: true,
             runtime_log_enabled: false,
             serial_preferences: SerialPreferences::default(),
+            history: HistoryPreferences::default(),
             capture_preferences: CapturePreferences::default(),
         }
     }
@@ -231,6 +260,13 @@ impl AppConfig {
 
     fn from_saved_json(content: &[u8]) -> serde_json::Result<Self> {
         let mut config: Self = serde_json::from_slice(content)?;
+        let history = HistoryPreferences::default();
+        if !(1..=HistoryPreferences::PACKET_CEILING).contains(&config.history.max_packets) {
+            config.history.max_packets = history.max_packets;
+        }
+        if !(1..=HistoryPreferences::ROW_CEILING).contains(&config.history.max_rows) {
+            config.history.max_rows = history.max_rows;
+        }
         let defaults = CapturePreferences::default();
         if config.capture_preferences.segment_size_mib == 0 {
             config.capture_preferences.segment_size_mib = defaults.segment_size_mib;

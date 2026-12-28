@@ -34,7 +34,8 @@ impl Instance {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
-const RETRY: Duration = Duration::from_secs(3);
+const RETRY: Duration = Duration::from_secs(setting!(update.retry_seconds));
+const RETRIES: u8 = setting!(update.retries);
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +147,7 @@ impl Updates {
             };
         }
         if let Some((_, left)) = self.retry {
-            return Phase::Retry(4 - left);
+            return Phase::Retry(RETRIES - left + 1);
         }
         Phase::Idle
     }
@@ -185,7 +186,9 @@ impl Updates {
             // Cancel without processing any late install request. A socket
             // read may still be in progress; never wait for its HTTP timeout.
             drop(job.cancel);
-            let _ = job.result.recv_timeout(Duration::from_millis(250));
+            let _ = job
+                .result
+                .recv_timeout(Duration::from_millis(setting!(update.shutdown_ms)));
         }
     }
 
@@ -263,7 +266,7 @@ impl Updates {
     pub(crate) fn poll(&mut self, wake: &Wake, guard: RestartGuard) -> bool {
         let now = Instant::now();
         if std::mem::take(&mut self.startup) {
-            self.start(Action::Check, true, 3, wake)
+            self.start(Action::Check, true, RETRIES, wake)
         } else if let Some((when, left)) = self.retry {
             if now >= when {
                 self.retry = None;
@@ -316,7 +319,7 @@ impl Updates {
                 self.next_probe = None;
             } else if self.next_probe.is_none_or(|time| time <= now) {
                 self.blocked = self.probe().err();
-                self.next_probe = Some(now + Duration::from_millis(750));
+                self.next_probe = Some(now + Duration::from_millis(setting!(update.probe_ms)));
             }
         }
         self.restarting
