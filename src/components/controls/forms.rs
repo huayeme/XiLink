@@ -13,7 +13,6 @@ pub fn form_group(
     theme: &ThemeConfig,
     icon: Icon,
     title: &str,
-    hint: Option<&str>,
     contents: impl FnOnce(&mut egui::Ui, egui::Id),
 ) {
     ui.scope(|ui| {
@@ -24,13 +23,7 @@ pub fn form_group(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = INLINE_GAP;
-                let response = form_heading(ui, theme, icon, title);
-                if let Some(hint) = hint {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(controls::secondary(theme, hint)).truncate());
-                    });
-                }
-                response.id
+                form_heading(ui, theme, icon, title).id
             },
         );
         contents(ui, heading.inner);
@@ -113,7 +106,7 @@ pub fn positive_number_row(
     let mut result = None;
     let width = controls::CONTROL_WIDTH.min(ui.available_width());
     let mut explain = false;
-    form_row(ui, theme, label, None, width, |ui| {
+    form_row(ui, theme, label, width, |ui| {
         let draft = edit.draft.get_or_insert_with(|| value.to_string());
         // Validate the complete paste. A truncated prefix can be a different valid number.
         let response = controls::TextField::new(theme, id, draft)
@@ -154,37 +147,26 @@ pub fn form_row(
     ui: &mut egui::Ui,
     theme: &ThemeConfig,
     label: &str,
-    detail: Option<&str>,
     control_width: f32,
     action: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
-    let label_ui = |ui: &mut egui::Ui| {
-        ui.spacing_mut().item_spacing.y = COMPACT_GAP;
-        ui.add(egui::Label::new(label).wrap());
-        if let Some(text) = detail {
-            ui.add(egui::Label::new(controls::secondary(theme, text)).wrap());
-        }
-    };
     let width = ui.available_width();
-    let min_label_width = if detail.is_some() {
-        96.
-    } else {
-        ui.painter()
-            .layout_no_wrap(
-                label.to_owned(),
-                controls::body_font(theme),
-                theme.text_color,
-            )
-            .size()
-            .x
-    };
+    let min_label_width = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            controls::body_font(theme),
+            theme.text_color,
+        )
+        .size()
+        .x;
     let height = controls::field_height(ui, theme);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         if control_width > SWITCH_WIDTH
             && width - control_width - ui.spacing().item_spacing.x < min_label_width
         {
-            ui.scope(label_ui);
+            ui.add(egui::Label::new(label).wrap());
             ui.add_space(COMPACT_GAP);
             action(ui);
         } else {
@@ -193,17 +175,12 @@ pub fn form_row(
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     let label_width = width - control_width - ui.spacing().item_spacing.x;
-                    let label_layout = if detail.is_some() {
-                        egui::Layout::top_down(egui::Align::Min)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
                     ui.allocate_ui_with_layout(
                         egui::vec2(label_width, height),
-                        label_layout,
+                        egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_width(label_width);
-                            label_ui(ui);
+                            ui.add(egui::Label::new(label).wrap());
                         },
                     );
                     action(ui);
@@ -215,14 +192,8 @@ pub fn form_row(
     .rect
 }
 
-pub fn switch_row(
-    ui: &mut egui::Ui,
-    theme: &ThemeConfig,
-    label: &str,
-    detail: Option<&str>,
-    value: &mut bool,
-) -> bool {
-    let rect = form_row(ui, theme, label, detail, SWITCH_WIDTH, |ui| {
+pub fn switch_row(ui: &mut egui::Ui, theme: &ThemeConfig, label: &str, value: &mut bool) -> bool {
+    let rect = form_row(ui, theme, label, SWITCH_WIDTH, |ui| {
         ui.allocate_space(egui::vec2(SWITCH_WIDTH, controls::field_height(ui, theme)));
     });
     let response = controls::switch_in_rect(ui, theme, rect, label, value);

@@ -53,7 +53,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &ThemeConfig, updates: &mut Updates) {
                 controls::bullet(ui, t, note);
             }
             ui.add_space(controls::SECTION_GAP);
-            let (action, icon, label, hint) = if ready {
+            let (action, icon, label, blocker) = if ready {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(setting!(
                         update.progress_refresh_ms
@@ -62,15 +62,10 @@ pub(super) fn show(ui: &mut egui::Ui, t: &ThemeConfig, updates: &mut Updates) {
                     Action::Restart,
                     Icon::Refresh,
                     tr!(update.restart),
-                    updates.blocker().unwrap_or(tr!(update.later)),
+                    updates.blocker(),
                 )
             } else {
-                (
-                    Action::Download,
-                    Icon::Download,
-                    tr!(update.download),
-                    tr!(update.manual),
-                )
+                (Action::Download, Icon::Download, tr!(update.download), None)
             };
             let progress = match phase {
                 Phase::Preparing => Some(tr!(update.preparing).to_owned()),
@@ -81,9 +76,9 @@ pub(super) fn show(ui: &mut egui::Ui, t: &ThemeConfig, updates: &mut Updates) {
                 .id(("update", action, release.version()))
                 .icon(icon)
                 .variant(ButtonVariant::Primary)
-                .enabled(idle && (!ready || updates.blocker().is_none()))
+                .enabled(idle && blocker.is_none())
                 .loading(progress.is_some());
-            if controls::action_row(ui, t, progress.as_deref().unwrap_or(hint), button).clicked() {
+            if controls::action_row(ui, t, progress.as_deref().or(blocker), button).clicked() {
                 requested = Some(action)
             }
         } else if updates.problem().is_none() && !matches!(phase, Phase::Retry(_)) {

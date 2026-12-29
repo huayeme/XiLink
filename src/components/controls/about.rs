@@ -126,9 +126,23 @@ pub fn bullet(ui: &mut Ui, t: &ThemeConfig, text: &str) {
     );
 }
 
-pub fn action_row(ui: &mut Ui, t: &ThemeConfig, hint: &str, button: Button<'_>) -> ButtonResponse {
+pub fn action_row(
+    ui: &mut Ui,
+    t: &ThemeConfig,
+    status: Option<&str>,
+    button: Button<'_>,
+) -> ButtonResponse {
     let width = ui.available_width();
-    let text = secondary(t, hint);
+    let Some(status) = status else {
+        return ui
+            .allocate_ui_with_layout(
+                vec2(width, field_height(ui, t)),
+                Layout::right_to_left(Align::Center),
+                |ui| button.show_width(ui, CONTROL_WIDTH.min(width)),
+            )
+            .inner;
+    };
+    let text = secondary(t, status);
     let label_width = width - CONTROL_WIDTH - INLINE_GAP;
     if label_width < 120. {
         ui.add(egui::Label::new(text).wrap());
@@ -180,11 +194,14 @@ mod tests {
                         let action = action_row(
                             ui,
                             &theme,
-                            "an explanatory note",
+                            Some("Downloading"),
                             Button::new(&theme, "Restart"),
                         );
                         assert_eq!(action.response.rect.width(), CONTROL_WIDTH);
                         assert!(action.response.rect.right() <= max);
+                        let idle = action_row(ui, &theme, None, Button::new(&theme, "Download"));
+                        assert_eq!(idle.response.rect.right(), max);
+                        assert_eq!(idle.response.rect.width(), CONTROL_WIDTH);
                         assert!(ui.min_rect().right() <= max);
                     });
                 },

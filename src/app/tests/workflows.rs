@@ -525,12 +525,18 @@ fn spacing_between_controls_in_settings() {
             ui.bounds(tr!(settings.dark)).x0 - ui.bounds(tr!(settings.light)).x1,
             12.
         );
+        let runtime = ui.control(tr!(settings.runtime_log), 0).bounds().unwrap();
+        let drag = ui
+            .control(tr!(settings.transparent_drag), 0)
+            .bounds()
+            .unwrap();
+        assert_eq!(runtime.height(), drag.height());
         let packets = input_bounds(ui, "5000");
         assert_eq!(input_bounds(ui, "20000").y0 - packets.y1, 12.);
         s.click(tr!(settings.capture));
         let ui = &s.screen;
         let log = ui.control(tr!(settings.save_log), 0).bounds().unwrap();
-        assert!(log.height() >= packets.height());
+        assert_eq!(log.height(), packets.height());
         let size = input_bounds(ui, "64");
         assert_eq!(input_bounds(ui, "30").y0 - size.y1, 12.);
         let path = input_bounds(ui, root.0.join("data").to_str().unwrap());

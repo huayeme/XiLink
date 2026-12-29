@@ -473,7 +473,7 @@ fn pause_copy_resume_and_clear_follow_the_visible_snapshot() {
         .any(|c| matches!(c, OutputCommand::CopyText(s) if s == "first\nsecond")));
     frame(&mut t, Some(tr!(records.clear)));
     for expected in [
-        tr!(records.paused_notice),
+        tr!(records.paused),
         tr!(records.copied),
         tr!(records.resumed),
         tr!(records.copied),
@@ -1373,7 +1373,11 @@ fn filter_works_while_paused_copies_only_matches_and_tracks_drawer_badge() {
             &Default::default(),
         );
     });
-    assert!(screen.node(tr!(filter.no_match)).is_some());
+    assert!(screen
+        .node(tr!(filter.no_match))
+        .unwrap()
+        .description()
+        .is_none());
 
     // Resuming picks up "beta-new" incrementally when filter matches it.
     t.records.filter_mut().set_rules(vec![FilterRule {

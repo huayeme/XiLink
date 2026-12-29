@@ -98,38 +98,31 @@ impl HistoryEdits {
 
     fn show(&mut self, ui: &mut egui::Ui, theme: &ThemeConfig, config: &mut ConfigStore) {
         form_divider(ui, theme);
-        form_group(
-            ui,
-            theme,
-            Icon::Wave,
-            tr!(settings.history),
-            Some(tr!(settings.history_hint)),
-            |ui, _| {
-                let history = config.get().history;
-                if let Some(n) = positive_number_row(
-                    ui,
-                    theme,
-                    "history-packets",
-                    tr!(settings.history_packets),
-                    tr!(settings.packets),
-                    history.max_packets,
-                    &mut self.packets,
-                ) {
-                    config.apply(Change::HistoryPackets(n));
-                }
-                if let Some(n) = positive_number_row(
-                    ui,
-                    theme,
-                    "history-rows",
-                    tr!(settings.history_rows),
-                    tr!(settings.rows),
-                    history.max_rows,
-                    &mut self.rows,
-                ) {
-                    config.apply(Change::HistoryRows(n));
-                }
-            },
-        );
+        form_group(ui, theme, Icon::Wave, tr!(settings.history), |ui, _| {
+            let history = config.get().history;
+            if let Some(n) = positive_number_row(
+                ui,
+                theme,
+                "history-packets",
+                tr!(settings.history_packets),
+                tr!(settings.packets),
+                history.max_packets,
+                &mut self.packets,
+            ) {
+                config.apply(Change::HistoryPackets(n));
+            }
+            if let Some(n) = positive_number_row(
+                ui,
+                theme,
+                "history-rows",
+                tr!(settings.history_rows),
+                tr!(settings.rows),
+                history.max_rows,
+                &mut self.rows,
+            ) {
+                config.apply(Change::HistoryRows(n));
+            }
+        });
     }
 }
 
@@ -361,54 +354,34 @@ impl SettingsModule {
         config: &mut ConfigStore,
         tx: &Notices,
     ) {
-        form_group(
-            ui,
-            theme,
-            Icon::Edit,
-            tr!(settings.appearance),
-            None,
-            |ui, _| {
-                let mut appearance = config.get().appearance;
-                if controls::appearance_picker(
-                    ui,
-                    theme,
-                    [tr!(settings.light), tr!(settings.dark)],
-                    &mut appearance,
-                ) {
-                    config.apply(Change::Appearance(appearance));
-                }
-            },
-        );
+        form_group(ui, theme, Icon::Edit, tr!(settings.appearance), |ui, _| {
+            let mut appearance = config.get().appearance;
+            if controls::appearance_picker(
+                ui,
+                theme,
+                [tr!(settings.light), tr!(settings.dark)],
+                &mut appearance,
+            ) {
+                config.apply(Change::Appearance(appearance));
+            }
+        });
         form_divider(ui, theme);
         let mut drag = config.get().drag_transparent_enabled;
-        if switch_row(ui, theme, tr!(settings.transparent_drag), None, &mut drag) {
+        if switch_row(ui, theme, tr!(settings.transparent_drag), &mut drag) {
             config.apply(Change::TransparentDrag(drag));
         }
         form_divider(ui, theme);
-        form_row(
-            ui,
-            theme,
-            tr!(settings.reset),
-            Some(tr!(settings.reset_hint)),
-            CONTROL_WIDTH,
-            |ui| {
-                if Button::new(theme, tr!(settings.restore))
-                    .show_width(ui, CONTROL_WIDTH)
-                    .clicked()
-                {
-                    Self::restore_defaults(config, tx);
-                }
-            },
-        );
+        form_row(ui, theme, tr!(settings.reset), CONTROL_WIDTH, |ui| {
+            if Button::new(theme, tr!(settings.restore))
+                .show_width(ui, CONTROL_WIDTH)
+                .clicked()
+            {
+                Self::restore_defaults(config, tx);
+            }
+        });
         form_divider(ui, theme);
         let mut enabled = config.get().runtime_log_enabled;
-        if switch_row(
-            ui,
-            theme,
-            tr!(settings.runtime_log),
-            Some(tr!(settings.runtime_log_hint)),
-            &mut enabled,
-        ) {
+        if switch_row(ui, theme, tr!(settings.runtime_log), &mut enabled) {
             config.apply(Change::RuntimeLog(enabled));
         }
     }
@@ -427,16 +400,9 @@ fn capture_settings(
         theme,
         Icon::Copy,
         tr!(settings.save_options),
-        None,
         |ui, _| {
             let mut readable = config.get().capture_preferences.readable;
-            if switch_row(
-                ui,
-                theme,
-                tr!(settings.save_log),
-                Some(tr!(settings.save_log_hint)),
-                &mut readable,
-            ) {
+            if switch_row(ui, theme, tr!(settings.save_log), &mut readable) {
                 config.apply(Change::RecordLog(readable));
             }
         },
@@ -463,7 +429,6 @@ fn capture_settings(
         theme,
         Icon::Edit,
         tr!(settings.directory),
-        None,
         |ui, label_id| {
             ui.horizontal_wrapped(|ui| {
                 let browse_width = 72.;
@@ -532,7 +497,6 @@ fn capture_settings(
         theme,
         Icon::Clock,
         tr!(settings.segmentation),
-        Some(tr!(settings.segment_hint)),
         |ui, _| {
             if let Some(value) = positive_number_row(
                 ui,

@@ -190,16 +190,10 @@ impl Draft {
         }
 
         let hex = prefs.send_format == DisplayMode::Hex;
-        let hint = if input.width() < 300. {
-            if hex {
-                tr!(draft.short_hex)
-            } else {
-                tr!(draft.short_text)
-            }
-        } else if hex {
-            tr!(draft.hint_hex)
+        let hint = if hex {
+            tr!(draft.short_hex)
         } else {
-            tr!(draft.hint_text)
+            tr!(draft.short_text)
         };
         let previous_error = self.tx_validation.and_then(|(_, result)| result.err());
         let (response, shortcut) = controls::DataEditor {

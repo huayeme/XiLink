@@ -402,7 +402,7 @@ impl Records {
             if toggle.clicked() {
                 self.set_paused(!self.paused(), *prefs);
                 tx.info(if self.paused() {
-                    tr!(records.paused_notice)
+                    tr!(records.paused)
                 } else {
                     tr!(records.resumed)
                 });
@@ -436,23 +436,16 @@ impl Records {
             return;
         }
         if self.cached_rx_lines.is_empty() {
-            let (title, sub) = if self.paused() {
-                (tr!(records.paused), tr!(records.paused_hint))
+            let title = if self.paused() {
+                tr!(records.paused)
             } else if connected {
-                (tr!(records.waiting_data), tr!(records.connected_hint))
+                tr!(records.waiting_data)
             } else {
-                (tr!(records.waiting_connection), tr!(records.connect_hint))
+                tr!(records.waiting_connection)
             };
-            controls::empty_state(ui, t, area, Icon::Wave, title, sub);
+            controls::empty_state(ui, t, area, Icon::Wave, title);
         } else if self.filtered.mode.is_some() && self.filtered.indices.is_empty() {
-            controls::empty_state(
-                ui,
-                t,
-                area,
-                Icon::Filter,
-                tr!(filter.no_match),
-                tr!(filter.no_match_hint),
-            );
+            controls::empty_state(ui, t, area, Icon::Filter, tr!(filter.no_match));
         } else if let Some(active_mode) = self.filtered.mode {
             let lines = &self.cached_rx_lines;
             let mut highlights = self.filter.highlighter(active_mode);
