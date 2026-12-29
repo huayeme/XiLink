@@ -46,6 +46,14 @@ impl TestUi {
             .map(|(_, node)| node)
     }
 
+    pub(crate) fn focused(&self) -> Option<&Node> {
+        let tree = self.tree.as_ref()?;
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .map(|(_, node)| node)
+    }
+
     pub(crate) fn node(&self, name: &str) -> Option<&Node> {
         self.nodes()
             .find(|node| node.label() == Some(name) || node.value() == Some(name))

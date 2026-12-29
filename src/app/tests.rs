@@ -17,45 +17,40 @@ fn close_settings() -> String {
 }
 
 #[test]
-fn settings_changes_apply_to_the_running_terminal() {
+fn settings_keep_history_in_general_and_serial_controls_on_the_workbench() {
     let root = TestDir::new();
     let (tx, rx) = NoticeInbox::new();
     let mut app = MyApp::from_config(tx, rx, config::open_at(root.0.join("app.json")));
+    app.settings = SettingsModule::with_mock_default_path(root.0.join("data"));
     let mut screen = TestUi::new();
-    let mut frame = |action: Option<(&str, usize)>| {
-        let input = action
-            .map(|(name, n)| screen.click_nth(name, n))
-            .into_iter()
-            .collect();
-        screen.frame(input, |ui| {
-            let theme = ThemeConfig::for_appearance(app.config.get().appearance);
-            theme.apply(ui);
-            app.settings
-                .show(ui.ctx(), &theme, &mut app.config, &app.notices);
-        });
-    };
-    frame(None);
-    frame(None);
-    for action in [
-        (tr!(settings.serial), 0),
-        (tr!(settings.hex), 0),
-        (tr!(settings.hex), 1),
-        (tr!(settings.timestamp), 0),
-        (tr!(settings.auto_scroll), 0),
-        (tr!(settings.append_crlf), 0),
-        (&close_settings(), 0),
+    for page in [
+        tr!(settings.general),
+        tr!(settings.capture),
+        tr!(settings.about),
     ] {
-        frame(Some(action));
+        let click = (page != tr!(settings.general)).then(|| screen.click(page));
+        for event in [click, None] {
+            screen.frame(event.into_iter().collect(), |ui| {
+                let theme = ThemeConfig::default();
+                theme.apply(ui);
+                app.settings
+                    .show(ui.ctx(), &theme, &mut app.config, &app.notices);
+            });
+        }
+        assert_eq!(
+            screen.node(tr!(settings.history)).is_some(),
+            page == tr!(settings.general)
+        );
+        for label in [
+            tr!(settings.timestamp),
+            tr!(settings.auto_scroll),
+            tr!(settings.append_crlf),
+            tr!(settings.utf8),
+            tr!(settings.hex),
+        ] {
+            assert!(screen.node(label).is_none(), "{page}: {label}");
+        }
     }
-    let expected = SerialPreferences {
-        receive_format: DisplayMode::Hex,
-        send_format: DisplayMode::Hex,
-        show_timestamp: true,
-        auto_scroll: false,
-        append_crlf: true,
-    };
-    assert_eq!(app.config.get().serial_preferences, expected);
-    assert!(app.inbox.take().is_none());
 }
 
 #[test]

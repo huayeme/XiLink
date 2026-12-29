@@ -1,6 +1,5 @@
-use super::format_choice;
 use crate::core::config::{CapturePreferences, DEFAULT_CAPTURE_DIRECTORY};
-use crate::core::config::{Change, ConfigStore, HistoryPreferences, SerialPreferences};
+use crate::core::config::{Change, ConfigStore, HistoryPreferences};
 use crate::core::events::{Notices, Wake};
 use crate::core::update::{Phase, RestartGuard, Updates};
 use eframe::egui;
@@ -22,18 +21,16 @@ mod tests;
 enum Category {
     #[default]
     General,
-    Serial,
     Capture,
     About,
 }
 
 impl controls::NavigationPage for Category {
-    const ALL: &'static [Self] = &[Self::General, Self::Serial, Self::Capture, Self::About];
+    const ALL: &'static [Self] = &[Self::General, Self::Capture, Self::About];
 
     fn label(self) -> &'static str {
         match self {
             Self::General => tr!(settings.general),
-            Self::Serial => tr!(settings.serial),
             Self::Capture => tr!(settings.capture),
             Self::About => tr!(settings.about),
         }
@@ -42,7 +39,6 @@ impl controls::NavigationPage for Category {
     fn icon(self) -> Icon {
         match self {
             Self::General => Icon::Settings,
-            Self::Serial => Icon::Sliders,
             Self::Capture => Icon::Copy,
             Self::About => Icon::Info,
         }
@@ -268,12 +264,11 @@ impl SettingsModule {
             tr!(settings.title),
             &mut selected,
             |ui, category| match category {
-                Category::General => Self::general_settings(ui, theme, config, tx),
-                Category::About => about::show(ui, theme, &mut self.updates),
-                Category::Serial => {
-                    super::serial_controls(config, |prefs, _| serial_settings(ui, theme, prefs));
+                Category::General => {
+                    Self::general_settings(ui, theme, config, tx);
                     self.history.show(ui, theme, config);
                 }
+                Category::About => about::show(ui, theme, &mut self.updates),
                 Category::Capture => {
                     if self.default_capture_path.is_none() {
                         self.default_capture_path = CapturePreferences::default_directory().ok();
@@ -310,7 +305,7 @@ impl SettingsModule {
             self.visibility = Visibility::Closing;
         }
         let closing = self.visibility == Visibility::Closing;
-        if closing || selected != Category::Serial {
+        if closing || selected != Category::General {
             self.history.finish(config);
         }
         if (closing || selected != Category::Capture) && !self.finish_capture(Some(ctx), config, tx)
@@ -417,62 +412,6 @@ impl SettingsModule {
             config.apply(Change::RuntimeLog(enabled));
         }
     }
-}
-
-fn serial_settings(ui: &mut egui::Ui, theme: &ThemeConfig, preferences: &mut SerialPreferences) {
-    form_group(
-        ui,
-        theme,
-        Icon::Down,
-        tr!(settings.receive),
-        None,
-        |ui, _| {
-            form_row(
-                ui,
-                theme,
-                tr!(settings.receive_format),
-                None,
-                CONTROL_WIDTH,
-                |ui| {
-                    format_choice(ui, theme, "default-rx", &mut preferences.receive_format);
-                },
-            );
-            switch_row(
-                ui,
-                theme,
-                tr!(settings.timestamp),
-                None,
-                &mut preferences.show_timestamp,
-            );
-            switch_row(
-                ui,
-                theme,
-                tr!(settings.auto_scroll),
-                None,
-                &mut preferences.auto_scroll,
-            );
-        },
-    );
-    form_divider(ui, theme);
-    form_group(ui, theme, Icon::Up, tr!(settings.send), None, |ui, _| {
-        form_row(
-            ui,
-            theme,
-            tr!(settings.send_format),
-            None,
-            CONTROL_WIDTH,
-            |ui| {
-                format_choice(ui, theme, "default-tx", &mut preferences.send_format);
-            },
-        );
-        switch_row(
-            ui,
-            theme,
-            tr!(settings.append_crlf),
-            None,
-            &mut preferences.append_crlf,
-        );
-    });
 }
 
 fn capture_settings(

@@ -515,7 +515,7 @@ fn spacing_between_controls_in_settings() {
         s.click(tr!(settings.general));
         let ui = &s.screen;
         let first = ui.control(tr!(settings.general), 0).bounds().unwrap();
-        let second = ui.control(tr!(settings.serial), 0).bounds().unwrap();
+        let second = ui.control(tr!(settings.capture), 0).bounds().unwrap();
         if width < 792. {
             assert_eq!(second.x0 - first.x1, 8.);
         } else {
@@ -525,22 +525,12 @@ fn spacing_between_controls_in_settings() {
             ui.bounds(tr!(settings.dark)).x0 - ui.bounds(tr!(settings.light)).x1,
             12.
         );
-        s.click(tr!(settings.serial));
-        let timestamp = s
-            .screen
-            .control(tr!(settings.timestamp), 0)
-            .bounds()
-            .unwrap();
-        let scroll = s
-            .screen
-            .control(tr!(settings.auto_scroll), 0)
-            .bounds()
-            .unwrap();
-        assert_eq!(scroll.y0 - timestamp.y1, 12.);
+        let packets = input_bounds(ui, "5000");
+        assert_eq!(input_bounds(ui, "20000").y0 - packets.y1, 12.);
         s.click(tr!(settings.capture));
         let ui = &s.screen;
         let log = ui.control(tr!(settings.save_log), 0).bounds().unwrap();
-        assert!(log.height() >= timestamp.height());
+        assert!(log.height() >= packets.height());
         let size = input_bounds(ui, "64");
         assert_eq!(input_bounds(ui, "30").y0 - size.y1, 12.);
         let path = input_bounds(ui, root.0.join("data").to_str().unwrap());
@@ -691,25 +681,57 @@ fn wide_window_gives_extra_space_to_the_terminal() {
     }
 }
 
+impl Session {
+    fn scroll_general_to_history(&mut self) {
+        let row = self.screen.bounds(tr!(settings.light));
+        self.render(vec![
+            egui::Event::PointerMoved(egui::pos2(row.x0 as f32 + 20., row.y0 as f32 + 20.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -600.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        self.render(vec![]);
+    }
+}
+
 #[test]
-fn appearance_settings_scroll_only_when_space_is_limited() {
-    let root = TestDir::new();
-    let mut session = Session::start(&root);
-    session.screen.use_app_font();
-    session.click(tr!(settings.title));
-    for (width, height, scroll) in [
-        (1280., 800., false),
-        (800., 560., false),
-        (700., 560., true),
-        (1280., 800., false),
-    ] {
+fn general_settings_scroll_to_both_history_fields_without_moving_navigation() {
+    for (width, height) in [(1280., 800.), (800., 560.), (700., 560.)] {
+        let root = TestDir::new();
+        let mut session = Session::start(&root);
+        session.screen.use_app_font();
         session.resize(width + 32., height + 32.);
-        // Ignore scrollbars in the workbench behind the dialog.
-        session.wait_for(&format!("appearance scrollbar at {width}x{height}"), |ui| {
-            ui.nodes()
-                .any(|node| node.role() == Role::ScrollBar && !node.is_disabled())
-                == scroll
+        session.click(tr!(settings.title));
+        let nav = session
+            .screen
+            .control(tr!(settings.general), 0)
+            .bounds()
+            .unwrap();
+        let close = session.screen.bounds(&close_settings());
+        let before = input_bounds(&session.screen, "20000");
+        session.scroll_general_to_history();
+        session.wait_for("both history fields visible", |ui| {
+            let packets = input_bounds(ui, "5000");
+            let rows = input_bounds(ui, "20000");
+            packets.y0 > close.y1
+                && rows.y1 < f64::from(height + 32.) - close.y0 + 1.
+                && rows.y1 < before.y1
         });
+        assert_eq!(
+            session
+                .screen
+                .control(tr!(settings.general), 0)
+                .bounds()
+                .unwrap(),
+            nav
+        );
+        session.type_field("20000", &["123"]);
+        session.click(tr!(settings.capture));
+        assert_eq!(session.app.config.get().history.max_rows, 123);
     }
 }
 
@@ -821,8 +843,7 @@ fn settings_tabs_keep_the_active_page_and_edits_when_the_sidebar_returns() {
             assert!(first.y1 < last.y0 && first.x0 == last.x0);
         }
         if width == 791. {
-            session.click(tr!(settings.serial));
-            session.click(tr!(settings.append_crlf));
+            session.click(tr!(settings.transparent_drag));
             session.click(tr!(settings.capture));
             session.edit("64", "80");
         }
@@ -830,13 +851,13 @@ fn settings_tabs_keep_the_active_page_and_edits_when_the_sidebar_returns() {
             session.assert_field("80");
         }
     }
-    session.click(tr!(settings.serial));
+    session.click(tr!(settings.general));
     assert_eq!(
         session
             .screen
-            .control(tr!(settings.append_crlf), 0)
+            .control(tr!(settings.transparent_drag), 0)
             .toggled(),
-        Some(Toggled::True)
+        Some(Toggled::False)
     );
     session.click(&close_settings());
 }
@@ -858,14 +879,14 @@ fn compact_settings_tabs_are_clear_of_window_notifications() {
         .unwrap();
     let tab = session
         .screen
-        .control(tr!(settings.serial), 0)
+        .control(tr!(settings.capture), 0)
         .bounds()
         .unwrap();
     assert!(notice.y1 + 13. <= tab.y0, "{notice:?} {tab:?}");
 }
 
 #[test]
-fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
+fn main_edits_reach_disk_before_exit_and_survive_restart() {
     let root = TestDir::new();
     let path = root.0.join("xilink.json");
     let mut session = Session::start(&root);
@@ -885,8 +906,6 @@ fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
         auto_scroll: false,
         append_crlf: true,
     };
-    session.click(tr!(settings.title));
-    session.click(tr!(settings.serial));
     session.assert_preferences(changed);
     // Exit also saves dirty settings, so read the actual file while the app is running.
     session.wait_for("background save of the last edit", |_| {
@@ -898,12 +917,44 @@ fn main_edits_reach_the_dialog_and_disk_before_exit_and_survive_restart() {
 }
 
 #[test]
+fn tab_reveals_history_limits_and_exit_saves_the_focused_edit() {
+    use egui::{Event, Key, Modifiers};
+    let root = TestDir::new();
+    let mut session = Session::start(&root);
+    session.screen.use_app_font();
+    session.resize(832., 592.);
+    session.click(tr!(settings.title));
+    let close = session.screen.bounds(&close_settings());
+    for value in ["5000", "20000"] {
+        for _ in 0..16 {
+            session.press_key(Key::Tab, Modifiers::NONE);
+            if session.screen.focused().and_then(|n| n.value()) == Some(value) {
+                break;
+            }
+        }
+        assert_eq!(
+            session.screen.focused().and_then(|n| n.value()),
+            Some(value)
+        );
+        session.wait_for("focused history field inside settings", |ui| {
+            let bounds = input_bounds(ui, value);
+            bounds.y0 > close.y1 && bounds.y1 < 592. - close.y0 + 1.
+        });
+    }
+    session.press_key(Key::A, Modifiers::COMMAND | Modifiers::CTRL);
+    session.render(vec![Event::Text("123".into())]);
+    drop(session);
+    let reopened = Session::start(&root);
+    assert_eq!(reopened.app.config.get().history.max_rows, 123);
+}
+
+#[test]
 fn history_limits_are_editable_and_survive_restart() {
     let root = TestDir::new();
     let mut session = Session::start(&root);
     session.resize(1680., 1100.);
     session.click(tr!(settings.title));
-    session.click(tr!(settings.serial));
+    session.scroll_general_to_history();
     session.assert_field("5000");
     session.assert_field("20000");
     session.edit("5000", "0");
@@ -916,7 +967,6 @@ fn history_limits_are_editable_and_survive_restart() {
     drop(session);
     let mut reopened = Session::start(&root);
     reopened.click(tr!(settings.title));
-    reopened.click(tr!(settings.serial));
     reopened.assert_field("321");
     reopened.assert_field("1234");
 }
@@ -964,11 +1014,13 @@ fn paused_controls_describe_the_frozen_records_until_resume() {
     session.click(tr!(port.open));
     session.wait_for("mock input", |s| s.node("ready").is_some());
     session.click(tr!(records.pause));
-    session.click(tr!(settings.title));
-    session.click(tr!(settings.serial));
-    session.click(tr!(settings.hex));
-    session.click(tr!(settings.timestamp));
-    session.click(&close_settings());
+    // Even an external configuration change must not reformat the frozen snapshot.
+    session
+        .app
+        .config
+        .apply(Change::ReceiveFormat(DisplayMode::Hex));
+    session.app.config.apply(Change::Timestamp(true));
+    session.render(vec![]);
     for name in [tr!(settings.hex), tr!(settings.timestamp)] {
         let frozen = session
             .screen
@@ -995,11 +1047,13 @@ fn ordered_input_clear_does_not_end_the_paused_format() {
     session.click(tr!(port.open));
     session.wait_for("mock input", |s| s.node("ready").is_some());
     session.click(tr!(records.pause));
-    session.click(tr!(settings.title));
-    session.click(tr!(settings.serial));
-    session.click(tr!(settings.hex));
-    session.click(tr!(settings.timestamp));
-    session.click(&close_settings());
+    // Even an external configuration change must not reformat the frozen snapshot.
+    session
+        .app
+        .config
+        .apply(Change::ReceiveFormat(DisplayMode::Hex));
+    session.app.config.apply(Change::Timestamp(true));
+    session.render(vec![]);
     session.click(tr!(records.clear));
     assert!(session.screen.node(tr!(records.paused)).is_some());
     for name in [tr!(settings.hex), tr!(settings.timestamp)] {
@@ -1034,7 +1088,7 @@ fn settings_change_a_live_session_and_clear_leaves_the_capture_log_intact() {
     session.click(tr!(settings.title));
     session.click(tr!(settings.save_log));
     assert!(!session.app.config.get().capture_preferences.readable);
-    session.click(tr!(settings.serial));
+    session.click(&close_settings());
     for name in [
         tr!(settings.timestamp),
         tr!(settings.auto_scroll),
@@ -1043,7 +1097,6 @@ fn settings_change_a_live_session_and_clear_leaves_the_capture_log_intact() {
     ] {
         session.click(name);
     }
-    session.click(&close_settings());
     let mut expected = SerialPreferences {
         receive_format: DisplayMode::Hex,
         send_format: DisplayMode::Ascii,
@@ -1055,9 +1108,7 @@ fn settings_change_a_live_session_and_clear_leaves_the_capture_log_intact() {
     assert!(session.screen.nodes().any(|n| n
         .value()
         .is_some_and(|v| v.starts_with('[') && v.ends_with("72 65 61 64 79 0A"))));
-    session.click(tr!(settings.title));
     session.click_nth(tr!(settings.hex), 1);
-    session.click(&close_settings());
     expected.send_format = DisplayMode::Hex;
     session.assert_preferences(expected);
     session.edit("", "4142");
@@ -1522,7 +1573,7 @@ fn ordered_input_switch_and_close_submit_complete_fields() {
     s.open_capture_page();
     s.type_field("64", &["1"]);
     s.click_after(
-        tr!(settings.serial),
+        tr!(settings.general),
         0,
         vec![egui::Event::Text(".5".into())],
     );
@@ -1970,11 +2021,11 @@ fn switching_pages_commits_only_complete_valid_fields() {
     let mut session = Session::start(&root);
     session.open_capture_page();
     session.type_field("64", &["1", "2"]);
-    session.click(tr!(settings.serial));
+    session.click(tr!(settings.general));
     session.click(tr!(settings.capture));
     session.assert_field("12");
     session.type_field("12", &["9", ".", "0"]);
-    session.click(tr!(settings.serial));
+    session.click(tr!(settings.general));
     session.click(tr!(settings.capture));
     session.assert_field("12");
 }
@@ -1983,13 +2034,14 @@ fn switching_pages_commits_only_complete_valid_fields() {
 fn alternating_edits_survive_an_unrelated_notification_backlog_and_restart() {
     let root = TestDir::new();
     let mut session = Session::start(&root);
+    let original_drag = session.app.config.get().drag_transparent_enabled;
     for _ in 0..3 {
         session.click(tr!(settings.timestamp));
         session.click(tr!(settings.title));
-        session.click(tr!(settings.serial));
+        session.click(tr!(settings.transparent_drag));
+        session.click(&close_settings());
         session.click(tr!(settings.auto_scroll));
         session.click_nth(tr!(settings.hex), 1);
-        session.click(&close_settings());
     }
     for _ in 0..50_000 {
         session.app.notices.info("busy");
@@ -2007,7 +2059,12 @@ fn alternating_edits_survive_an_unrelated_notification_backlog_and_restart() {
     };
     assert_eq!(session.app.config.get().serial_preferences, expected);
     drop(session);
-    Session::start(&root).assert_preferences(expected);
+    let reopened = Session::start(&root);
+    reopened.assert_preferences(expected);
+    assert_ne!(
+        reopened.app.config.get().drag_transparent_enabled,
+        original_drag
+    );
 }
 
 #[test]

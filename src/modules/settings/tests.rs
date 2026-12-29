@@ -259,11 +259,10 @@ fn settings_modal_edits_one_configuration_across_all_pages() {
     frame(&mut cfg, Some(tr!(settings.runtime_log)));
     assert!(cfg.get().runtime_log_enabled);
     assert!(!cfg.get().capture_preferences.readable);
-    frame(&mut cfg, Some(tr!(settings.serial)));
-    frame(&mut cfg, Some(tr!(settings.timestamp)));
-    assert!(cfg.get().serial_preferences.show_timestamp);
-    frame(&mut cfg, Some(tr!(settings.append_crlf)));
-    assert!(cfg.get().serial_preferences.append_crlf);
+    assert_eq!(
+        <Category as controls::NavigationPage>::ALL,
+        &[Category::General, Category::Capture, Category::About]
+    );
     frame(&mut cfg, Some(tr!(settings.capture)));
     frame(&mut cfg, Some(tr!(settings.save_log)));
     assert!(cfg.get().capture_preferences.readable);

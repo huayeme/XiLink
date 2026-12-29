@@ -152,6 +152,7 @@ impl<'a> TextField<'a> {
         let invalid = self.invalid;
         ui.add_enabled(self.enabled, |ui: &mut Ui| {
             let response = self.render(ui, ui.available_width(), None).response;
+            reveal_on_focus(&response);
             if invalid {
                 invalid_outline(ui, t, response.rect);
             } else {
